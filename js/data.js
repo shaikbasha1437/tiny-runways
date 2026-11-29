@@ -46,7 +46,7 @@ export class Feed {
   }
 
   async start() {
-    if (this.relay && await this.tryLive('relay', () => getJSON(`${this.relay}/point/${this.airport.lat}/${this.airport.lon}/${CONFIG.RADIUS_NM}`))) return
+    if (this.relay && await this.tryLive('relay', () => getJSON(`${this.relay}/airport/${this.airport.code}`))) return
     if (!directBlocked) {
       for (const s of DIRECT) {
         if (await this.tryLive(s.name, async () => { const j = await getJSON(s.url(this.airport, CONFIG.RADIUS_NM), 5000); return { ac: j[s.key] } })) return

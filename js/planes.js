@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
+import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js'
 import { glowTexture } from './world.js'
 
 // Tail colours by ICAO airline prefix. Unknown operators get a stable colour from their callsign.
@@ -73,54 +73,93 @@ function fin(height, rootChord, tipChord, sweep, thick) {
   return g
 }
 const clean = (g) => { g = g.index ? g.toNonIndexed() : g; g.deleteAttribute('uv'); return g }
+const merge = (list) => (list.length ? mergeGeometries(list.map(clean)) : null)
+const box = (w, h, d, x, y, z) => { const b = new THREE.BoxGeometry(w, h, d); b.translate(x, y, z); return b }
 
-// Dimensions in scene units (1 = 10 m) at true size; the group is scaled up for the miniature look.
+// Dimensions in scene units (1 = 10 m) at true size; the group is scaled up a little for the miniature look.
+// Parts are grouped by what they are painted: white body, grey wings, livery (fin, winglets, cheat mark),
+// engines and dark details (windscreen, windows, intakes).
 function buildClass(kind) {
-  const body = [], wings = [], paint = [], dark = []
+  const P = { body: [], wings: [], livery: [], engines: [], dark: [] }
+  let len, span
   if (kind === 'vehicle') {
-    const b = new THREE.BoxGeometry(0.4, 0.3, 0.8); b.translate(0, 0.25, 0)
-    paint.push(b)
-    return { body: null, wings: null, paint: clean(mergeGeometries(paint.map(clean))), dark: null, len: 0.8 }
+    P.livery.push(box(0.4, 0.3, 0.8, 0, 0.25, 0)); P.dark.push(box(0.36, 0.08, 0.2, 0, 0.42, -0.22))
+    len = 0.8; span = 0.4
+  } else if (kind === 'heli') {
+    const f = new THREE.CapsuleGeometry(0.18, 0.5, 4, 10); f.rotateX(Math.PI / 2); f.translate(0, 0.25, 0); P.livery.push(f)
+    const boom = new THREE.CylinderGeometry(0.04, 0.06, 0.9, 6); boom.rotateX(Math.PI / 2); boom.translate(0, 0.32, 0.65); P.livery.push(boom)
+    P.dark.push(box(0.03, 0.22, 0.12, 0, 0.42, 1.06))
+    const rotor = new THREE.CylinderGeometry(0.6, 0.6, 0.01, 20); rotor.translate(0, 0.5, 0); P.dark.push(rotor)
+    const glass = new THREE.SphereGeometry(0.15, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2); glass.rotateX(-Math.PI / 2); glass.translate(0, 0.28, -0.32); P.dark.push(glass)
+    P.dark.push(box(0.4, 0.03, 0.7, 0, 0.02, 0))
+    len = 1.2; span = 1.2
+  } else {
+    const D = {
+      heavy: { L: 6.6, R: 0.31, S: 6.2, C: 1.1, SW: 1.5, er: 0.17, wl: 0 },
+      narrow: { L: 3.8, R: 0.2, S: 3.5, C: 0.7, SW: 0.8, er: 0.1, wl: 0.22 },
+      regional: { L: 3.0, R: 0.15, S: 2.7, C: 0.5, SW: 0.45, er: 0.07, wl: 0.16 },
+      light: { L: 0.85, R: 0.07, S: 1.1, C: 0.16, SW: 0, er: 0, wl: 0 },
+    }[kind]
+    const y0 = D.R + 0.08 // fuselage centre height
+    const fus = new THREE.CapsuleGeometry(D.R, D.L - D.R * 2, 6, 14)
+    fus.rotateX(Math.PI / 2); fus.translate(0, y0, 0)
+    P.body.push(fus)
+    const wy = kind === 'light' ? y0 + D.R * 0.9 : y0 - D.R * 0.35
+    const w = wing(D.S, D.C, D.C * 0.3, D.SW, 0.045); w.translate(0, wy, -D.L * 0.02); P.wings.push(w)
+    const hs = wing(D.S * 0.36, D.C * 0.5, D.C * 0.2, D.SW * 0.5, 0.03); hs.translate(0, y0 + D.R * 0.4, D.L * 0.42); P.wings.push(hs)
+    const vf = fin(D.R * 3.2, D.C * 0.7, D.C * 0.3, D.SW * 0.6 + 0.1, 0.045); vf.translate(0, y0 + D.R * 0.6, D.L * 0.4); P.livery.push(vf)
+    // winglets at the tips, in the tail colour
+    if (D.wl) for (const sgn of [-1, 1]) {
+      const wl = fin(D.wl, D.C * 0.28, D.C * 0.12, D.C * 0.12, 0.03)
+      wl.translate(sgn * D.S / 2, wy + 0.03, -D.L * 0.02 + D.SW - D.C / 2 + D.C * 0.15)
+      P.livery.push(wl)
+    }
+    // engines under the wings, with dark intakes
+    if (D.er) for (const k of [-0.3, 0.3]) {
+      // hung just ahead of the leading edge at 30% of the span
+      const ez = -D.L * 0.02 - D.C / 2 + Math.abs(k) * 2 * D.SW + D.C * 0.08, ex = k * D.S, ey = wy - D.er * 1.05
+      const e = new THREE.CylinderGeometry(D.er, D.er * 0.8, D.C * 0.8, 12); e.rotateX(Math.PI / 2); e.translate(ex, ey, ez)
+      P.engines.push(e)
+      const intake = new THREE.CylinderGeometry(D.er * 0.78, D.er * 0.78, 0.02, 12); intake.rotateX(Math.PI / 2); intake.translate(ex, ey, ez - D.C * 0.4 - 0.005)
+      P.dark.push(intake)
+    }
+    if (kind !== 'light') {
+      // window lines, a short livery mark forward of the wing, and the windscreen
+      for (const sgn of [-1, 1]) {
+        P.dark.push(box(0.012, D.R * 0.16, D.L * 0.62, sgn * D.R * 0.985, y0 + D.R * 0.28, D.L * 0.02))
+        P.livery.push(box(0.012, D.R * 0.34, D.L * 0.13, sgn * D.R * 0.99, y0 - D.R * 0.05, -D.L * 0.27))
+      }
+      const ws = new THREE.SphereGeometry(D.R * 0.98, 12, 6, Math.PI * 0.18, Math.PI * 0.64, Math.PI * 0.2, Math.PI * 0.2)
+      ws.rotateX(-Math.PI / 2); ws.rotateY(Math.PI); ws.translate(0, y0, -D.L / 2 + D.R * 1.05)
+      P.dark.push(ws)
+    } else {
+      P.dark.push(box(D.R * 1.5, D.R * 0.6, D.R * 1.6, 0, y0 + D.R * 0.75, -D.L * 0.12))
+    }
+    len = D.L; span = D.S
   }
-  if (kind === 'heli') {
-    const f = new THREE.CapsuleGeometry(0.18, 0.5, 4, 8); f.rotateX(Math.PI / 2); f.translate(0, 0.25, 0); paint.push(f)
-    const boom = new THREE.CylinderGeometry(0.04, 0.06, 0.9, 6); boom.rotateX(Math.PI / 2); boom.translate(0, 0.32, 0.65); paint.push(boom)
-    const rotor = new THREE.CylinderGeometry(0.6, 0.6, 0.01, 18); rotor.translate(0, 0.5, 0); dark.push(rotor)
-    const skid = new THREE.BoxGeometry(0.4, 0.03, 0.7); skid.translate(0, 0.02, 0); dark.push(skid)
-    return { body: null, wings: null, paint: mergeGeometries(paint.map(clean)), dark: mergeGeometries(dark.map(clean)), len: 1.2 }
-  }
-  const D = {
-    heavy: { L: 6.6, R: 0.31, S: 6.2, C: 1.1, T: 0.3, SW: 1.5, eng: 2, er: 0.16 },
-    narrow: { L: 3.8, R: 0.2, S: 3.5, C: 0.7, T: 0.2, SW: 0.8, eng: 2, er: 0.1 },
-    regional: { L: 3.0, R: 0.15, S: 2.7, C: 0.5, T: 0.15, SW: 0.45, eng: 2, er: 0.07 },
-    light: { L: 0.85, R: 0.07, S: 1.1, C: 0.16, T: 0.12, SW: 0, eng: 0, er: 0 },
-  }[kind]
-  const fus = new THREE.CapsuleGeometry(D.R, D.L - D.R * 2, 6, 12)
-  fus.rotateX(Math.PI / 2); fus.translate(0, D.R + 0.08, 0)
-  body.push(fus)
-  const wy = D.R * (kind === 'light' ? 1.9 : 0.75) + 0.08
-  const w = wing(D.S, D.C, D.C * 0.3, D.SW, 0.04); w.translate(0, wy, -D.L * 0.02); wings.push(w)
-  const hs = wing(D.S * 0.36, D.C * 0.5, D.C * 0.2, D.SW * 0.5, 0.03); hs.translate(0, D.R * 1.4 + 0.08, D.L * 0.42); wings.push(hs)
-  const vf = fin(D.R * 3.2, D.C * 0.7, D.C * 0.3, D.SW * 0.6 + 0.1, 0.04); vf.translate(0, D.R * 1.6 + 0.08, D.L * 0.4); paint.push(vf)
-  const n = D.eng === 4 ? [-0.36, -0.2, 0.2, 0.36] : D.eng === 2 ? [-0.3, 0.3] : []
-  for (const k of n) {
-    const e = new THREE.CylinderGeometry(D.er, D.er * 0.85, D.C * 0.75, 10); e.rotateX(Math.PI / 2)
-    e.translate(k * D.S, wy - D.er * 1.1, -D.L * 0.06 - Math.abs(k) * D.SW * 1.2 + D.C * 0.1)
-    paint.push(e)
-  }
-  // a dark window band and cockpit to read as a plane at a glance
-  const nose = new THREE.SphereGeometry(D.R * 0.62, 8, 6); nose.scale(1, 0.55, 1); nose.translate(0, D.R * 1.35 + 0.08, -D.L / 2 + D.R * 0.9); dark.push(nose)
-  return {
-    body: mergeGeometries(body.map(clean)), wings: mergeGeometries(wings.map(clean)),
-    paint: mergeGeometries(paint.map(clean)), dark: mergeGeometries(dark.map(clean)), len: D.L, span: D.S,
-  }
+  const parts = {}
+  for (const k in P) parts[k] = merge(P[k])
+  // a smoothed copy of everything for the dark outline shell
+  const all = merge(Object.values(parts).filter(Boolean))
+  all.deleteAttribute('normal')
+  const shell = mergeVertices(all, 1e-4); shell.computeVertexNormals()
+  return { parts, shell, len, span }
 }
 
 const classes = {}
 const getClass = (k) => (classes[k] ||= buildClass(k))
 const matCache = {}
-const mat = (c, extra = {}) => (matCache[c + JSON.stringify(extra)] ||= new THREE.MeshStandardMaterial({ color: c, roughness: 0.55, metalness: 0.05, flatShading: true, ...extra }))
-const SCALE = { heavy: 1.7, narrow: 1.9, regional: 2.0, light: 3, heli: 3, vehicle: 2.2 }
+const mat = (c, extra = {}) => (matCache[c + JSON.stringify(extra)] ||= new THREE.MeshStandardMaterial({ color: c, roughness: 0.6, metalness: 0.02, flatShading: true, ...extra }))
+const SCALE = { heavy: 1.4, narrow: 1.5, regional: 1.6, light: 2.2, heli: 2.2, vehicle: 1.8 }
+
+// Outline: the back faces of a shell pushed out along its normals by about one screen pixel.
+export const outlineWidth = { value: 0.05 }
+const outlineMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide,
+  uniforms: { uW: outlineWidth, uColor: { value: new THREE.Color('#252b33') } },
+  vertexShader: 'uniform float uW; void main(){ vec4 mv = modelViewMatrix * vec4(position, 1.0); vec3 n = normalize(normalMatrix * normal); mv.xyz += n * uW; gl_Position = projectionMatrix * mv; }',
+  fragmentShader: 'uniform vec3 uColor; void main(){ gl_FragColor = vec4(uColor, 1.0); }',
+})
 
 let navMats
 function navMaterials() {
@@ -136,22 +175,22 @@ export function makePlane(kind, airline) {
   const g = new THREE.Group()
   const inner = new THREE.Group()
   g.add(inner)
-  const body = kind === 'vehicle' ? '#f2c230' : '#f7f7f5'
-  if (c.body) inner.add(new THREE.Mesh(c.body, mat(body, { emissive: body, emissiveIntensity: 0.28 })))
-  if (c.wings) inner.add(new THREE.Mesh(c.wings, mat('#dfe3e8', { emissive: '#dfe3e8', emissiveIntensity: 0.18 })))
-  if (c.paint) inner.add(new THREE.Mesh(c.paint, mat(kind === 'vehicle' ? '#f2c230' : kind === 'heli' ? airline.accent : airline.tail)))
-  if (c.dark) inner.add(new THREE.Mesh(c.dark, mat('#2b3440')))
-  inner.traverse((o) => { if (o.isMesh) { o.castShadow = true } })
-  // a thin dark rim so a white plane still reads against white clouds or concrete
-  const rim = new THREE.Group()
-  for (const m of [...inner.children]) if (m.isMesh) { const r = new THREE.Mesh(m.geometry, rimMat); r.userData.rim = true; rim.add(r) }
-  rim.scale.set(1.12, 1, 1.07); rim.position.y = -0.35
-  inner.add(rim)
+  const P = c.parts
+  const white = '#f8f8f6', liv = kind === 'vehicle' ? '#f2c230' : kind === 'heli' ? airline.accent : airline.tail
+  const eng = kind === 'vehicle' ? liv : airline.engine || airline.tail
+  if (P.body) inner.add(new THREE.Mesh(P.body, mat(white, { emissive: white, emissiveIntensity: 0.22 })))
+  if (P.wings) inner.add(new THREE.Mesh(P.wings, mat('#c9cfd6', { emissive: '#c9cfd6', emissiveIntensity: 0.12 })))
+  if (P.livery) inner.add(new THREE.Mesh(P.livery, mat(liv)))
+  if (P.engines) inner.add(new THREE.Mesh(P.engines, mat(eng)))
+  if (P.dark) inner.add(new THREE.Mesh(P.dark, mat('#27303b')))
+  const shell = new THREE.Mesh(c.shell, outlineMat); shell.userData.rim = true
+  inner.add(shell)
   const s = SCALE[kind]
   inner.scale.setScalar(s)
+  // plane-shaped shadow, placed on the ground (or the clouds) under the aircraft each frame
   const drop = new THREE.Group()
-  for (const m of [...inner.children]) if (m.isMesh && !m.userData.rim && m !== rim) { const r = new THREE.Mesh(m.geometry, dropMat); r.userData.rim = true; drop.add(r) }
-  drop.scale.setScalar(s); drop.scale.y = 0.05; drop.visible = false
+  for (const k of ['body', 'wings', 'livery', 'engines']) if (P[k]) drop.add(new THREE.Mesh(P[k], dropMat))
+  drop.scale.set(s, 0.001, s)
   g.add(drop)
   // nav lights (shown at night): red left wingtip, green right, white tail, red beacon
   const nav = new THREE.Group()
@@ -160,36 +199,44 @@ export function makePlane(kind, airline) {
     const span = (c.span || 1) * s / 2
     const y = 0.4 * s
     const add = (mtl, x, yy, z, size) => { const sp = new THREE.Sprite(mtl); sp.position.set(x, yy, z); sp.scale.setScalar(size); nav.add(sp); return sp }
-    add(m.red, -span, y, 0, 3)
-    add(m.green, span, y, 0, 3)
-    add(m.white, 0, y, (c.len * s) / 2, 2.5)
-    nav.userData.beacon = add(m.beacon, 0, y * 1.8, 0, 3.5)
+    add(m.red, -span, y, 0, 2.4)
+    add(m.green, span, y, 0, 2.4)
+    add(m.white, 0, y, (c.len * s) / 2, 2)
+    nav.userData.beacon = add(m.beacon, 0, y * 1.8, 0, 2.8)
   }
   nav.visible = false
   g.add(nav)
-  // invisible, generous hit target for clicks and taps
-  const hit = new THREE.Mesh(new THREE.SphereGeometry(Math.max(4, (c.len * s) / 1.6), 8, 6), new THREE.MeshBasicMaterial({ visible: false }))
-  hit.position.y = 1
-  g.add(hit)
-  g.userData = { inner, nav, hit, drop, kind, length: c.len * s }
+  g.userData = { inner, nav, drop, kind, length: c.len * s, span: c.span * s }
   return g
 }
 
-const dropMat = new THREE.MeshBasicMaterial({ color: '#1d2733', transparent: true, opacity: 0.3, depthWrite: false })
-const rimMat = new THREE.MeshBasicMaterial({ color: '#1d2733', transparent: true, opacity: 0.6, depthWrite: false })
+const dropMat = new THREE.MeshBasicMaterial({ color: '#1d2733', transparent: true, opacity: 0.3, depthWrite: true })
 
-// Soft round shadow under each aircraft (stays visible when real shadows fall off-map).
-let blobTex
-export function makeBlob() {
-  if (!blobTex) {
-    const cv = document.createElement('canvas'); cv.width = cv.height = 64
-    const x = cv.getContext('2d')
-    const gr = x.createRadialGradient(32, 32, 2, 32, 32, 32)
-    gr.addColorStop(0, 'rgba(0,0,0,0.45)'); gr.addColorStop(1, 'rgba(0,0,0,0)')
-    x.fillStyle = gr; x.fillRect(0, 0, 64, 64)
-    blobTex = new THREE.CanvasTexture(cv)
+// A small portrait of one aircraft for the plane page.
+let thumb
+export function renderThumb(canvas, kind, airline) {
+  if (!thumb) {
+    const r = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true })
+    r.setPixelRatio(Math.min(devicePixelRatio, 2)); r.outputColorSpace = THREE.SRGBColorSpace
+    const scene = new THREE.Scene()
+    scene.add(new THREE.AmbientLight('#ffffff', 1.5))
+    const d = new THREE.DirectionalLight('#ffffff', 1.4); d.position.set(-3, 6, -2); scene.add(d)
+    const cam = new THREE.PerspectiveCamera(24, 1, 0.1, 100)
+    thumb = { r, scene, cam, model: null }
   }
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, depthWrite: false }))
-  m.rotation.x = -Math.PI / 2
-  return m
+  const { r, scene, cam } = thumb
+  const w = canvas.clientWidth || 220, h = canvas.clientHeight || 110
+  r.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix()
+  if (thumb.model) scene.remove(thumb.model)
+  const m = makePlane(kind, airline)
+  m.userData.drop.visible = false
+  m.userData.inner.scale.setScalar(1)
+  m.rotation.y = Math.PI * 0.8
+  scene.add(m); thumb.model = m
+  const c = getClass(kind), size = Math.max(c.len, c.span || c.len)
+  cam.position.set(size * 0.95, size * 1.15, size * 1.55); cam.lookAt(0, 0.1, 0)
+  const keep = outlineWidth.value
+  outlineWidth.value = size * 0.0045
+  r.render(scene, cam)
+  outlineWidth.value = keep
 }

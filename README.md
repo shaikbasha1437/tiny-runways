@@ -10,12 +10,12 @@ Tiny, live models of three airports with real aircraft on them:
 
 ![Heathrow from above with labelled aircraft](docs/screenshot.png)
 
-Inspired by [Tiny SFO](https://tinysfo.com) by Eliot Hertenstein, and styled after it: the same top-down miniature look, cloud ring and compact panel. This is an independent implementation for other airports; no code, images or map tiles from that site are used.
+Inspired by [Tiny SFO](https://tinysfo.com) by Eliot Hertenstein, and styled after it: the same tilted miniature-model look, cloud ring, aircraft style and compact panel. This is an independent implementation for other airports; no code, images or map tiles from that site are used.
 
 ## What you see
 
-- A top-down, illustrated model of each airport inside a ring of drifting cloud. Runways, taxiways, aprons, terminals, roads, water and woods come from OpenStreetMap at true scale and heading. Grass, concrete, asphalt and water use textures drawn in code, and the runways carry painted numbers, threshold bars, touchdown-zone and centre-line markings.
-- Real aircraft drawn as small white models with airline-coloured tails, placed by their real latitude, longitude, altitude and track. They bank in turns, and labels appear as you zoom in.
+- A tilted, illustrated model of each airport (seen from the south at 56°) inside a ring of drifting cloud. Runways, taxiways, aprons, terminals, roads, water and woods come from OpenStreetMap at true scale and heading. Grass, concrete, asphalt and water use textures drawn in code, and the runways carry painted numbers, threshold bars, touchdown-zone and centre-line markings.
+- Real aircraft drawn as small outlined models: white fuselage, grey wings, airline colours on the tail, winglets and engines, window lines and a windscreen. They're placed by their real latitude, longitude, altitude and track. Each casts a shadow on the ground or the clouds, so the gap between plane and shadow shows its height. They bank in turns and pitch when climbing or descending. Aircraft in the air are always labelled, taxiing ones when you zoom in a little, and parked ones up close. The plane page shows a small portrait of the aircraft in its airline's colours.
 - A small panel with the airport picker, a flight list, attribution and airport details: local time, weather, wind, runways, the runway arrivals are landing on (worked out from aircraft on final), the latest METAR and the feed status.
 - Tap a plane, or search a callsign or tail number, to open its page: usual route, airline, model, tail number, altitude, speed, vertical rate, heading and squawk. You can follow it as it moves.
 - Day and night follow the real sun at each airport. At night the runway and taxiway lights and the aircraft navigation lights come on.
@@ -25,8 +25,8 @@ Inspired by [Tiny SFO](https://tinysfo.com) by Eliot Hertenstein, and styled aft
 
 Public ADS-B APIs ([adsb.fi](https://adsb.fi), [adsb.lol](https://adsb.lol), airplanes.live and OpenSky) send no CORS headers, so a page on GitHub Pages can't read them directly. This was checked from a real browser.
 
-1. **Live relay.** When a relay is configured, the page polls it every 5 seconds and the planes move in real time. [`relay/worker.js`](relay/worker.js) is a Cloudflare Worker version, and [`relay/space/`](relay/space) is a FastAPI version for any Docker host. Both serve only these three airports, cache each answer for about 4 seconds and space out upstream calls. Set `RELAY_URL` in [`js/config.js`](js/config.js), or open the page with `?relay=https://your-relay.example`.
-2. **Recent capture (fallback).** A scheduled GitHub Actions job ([`pages.yml`](.github/workflows/pages.yml)) runs [`scripts/capture.py`](scripts/capture.py) about every 10 minutes. It records about two minutes of positions around each airport from adsb.fi and adsb.lol (merged, since they see different aircraft), plus the latest METAR, and publishes them with the site. Without a relay, or if the relay is down, the page replays that real capture and the status card says how old it is.
+1. **Live relay.** When a relay is configured, the page polls it every 5 seconds and the planes move in real time. [`relay/worker.js`](relay/worker.js) is a Cloudflare Worker version, and [`relay/space/`](relay/space) is a FastAPI version for any Docker host. Both serve only these three airports, cache each answer for a few seconds and space out upstream calls. [`relay/README.md`](relay/README.md) has the deploy steps for the worker on Cloudflare's free plan, and a local test server. Set `RELAY_URL` in [`js/config.js`](js/config.js), or open the page with `?relay=https://your-relay.example`.
+2. **Recent capture (fallback).** A scheduled GitHub Actions job ([`pages.yml`](.github/workflows/pages.yml)) runs [`scripts/capture.py`](scripts/capture.py) on a 5-minute schedule (GitHub often runs scheduled jobs late or skips them). It records about three minutes of positions around each airport from adsb.fi and adsb.lol (merged, since they see different aircraft), plus the latest METAR, and publishes them with the site. Without a relay, or if the relay is down, the page replays that real capture and the status card says plainly that it isn't live, and how old the recording is.
 3. **Unavailable.** If neither works, the status card says live data is unavailable. You can then choose simulated demo traffic, which stays labelled as simulated.
 
 `?direct=1` makes the page try the public APIs straight from the browser first, in case they enable CORS later. `?time=2026-06-01T12:00Z` previews the lighting at another time; the aircraft stay real.
@@ -56,10 +56,10 @@ The airport geometry was fetched once from Overpass (`scripts/fetch_osm.py`, `sc
 
 ## Limitations
 
-- Without a relay the planes aren't truly live. The fallback replays a real capture that's usually 10 to 30 minutes old.
+- Without a relay the planes aren't truly live. The fallback replays a real capture that can be anywhere from a few minutes to over an hour old, depending on when GitHub last ran the job.
 - ADS-B coverage depends on volunteer receivers. Coverage around Hyderabad is much thinner than around London or Dallas, so HYD often shows only a few aircraft, especially at night.
 - Altitudes are barometric. Aircraft on short final can read slightly below field elevation, and they're drawn at ground level in that case.
-- Aircraft are drawn about twice life size, and larger when zoomed out, so they stay visible.
+- Aircraft are drawn about 1.5 times life size (up to 1.8 times more when zoomed far out). Heights and high-altitude shadows are compressed so climbing aircraft stay on screen.
 - Buildings are OSM footprints with simple roofs, so they're less detailed than hand-drawn map tiles.
 - GitHub turns off scheduled workflows in repositories with no activity for 60 days. Re-enable the workflow from the Actions tab if captures stop.
 

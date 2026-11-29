@@ -1,0 +1,10 @@
+# Cloudflare Worker that relays live ADS-B data for the three airports. Deploy steps: relay/README.md
+name = "tiny-runways-relay"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[vars]
+# Pages origin, plus local testing. Separate several with commas.
+ALLOWED_ORIGINS = "https://shaikbasha1437.github.io,http://localhost:8765"
+CACHE_SECONDS = "3"
