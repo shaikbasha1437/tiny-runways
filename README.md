@@ -1,6 +1,6 @@
 # Tiny Runways
 
-A miniature, tilt-shift model of three airports with real aircraft on it:
+Tiny, live models of three airports with real aircraft on them:
 
 - **HYD**: Rajiv Gandhi International, Hyderabad (Shamshabad)
 - **LHR**: London Heathrow
@@ -8,26 +8,26 @@ A miniature, tilt-shift model of three airports with real aircraft on it:
 
 **Live site: https://shaikbasha1437.github.io/tiny-runways/**
 
-![Heathrow as a tilt-shift diorama with labelled aircraft](docs/screenshot.png)
+![Heathrow from above with labelled aircraft](docs/screenshot.png)
 
-Inspired by [Tiny SFO](https://tinysfo.com) by Eliot Hertenstein. This is an independent implementation of the same idea for other airports. No code or artwork from that site is used.
+Inspired by [Tiny SFO](https://tinysfo.com) by Eliot Hertenstein, and styled after it: the same top-down miniature look, cloud ring and compact panel. This is an independent implementation for other airports; no code, images or map tiles from that site are used.
 
 ## What you see
 
-- The runways, taxiways, aprons, terminals, roads, water and woods from OpenStreetMap, laid out at true scale and headings, with painted runway numbers, centre-line dashes and threshold bars.
-- Aircraft from open ADS-B feeds, placed by their real latitude, longitude, altitude and track. Models are sized by aircraft type (wide-body, narrow-body, regional, light, helicopter, ground vehicle). Tails use airline colours, and the models pitch and bank with the real climb rate and turns.
-- A side panel with the airport's local time, current weather, the latest METAR, counts of aircraft arriving, departing and on the ground, the runway direction arrivals are using (worked out from the aircraft on final), and a searchable flight list.
-- Click a plane or a row in the list for details: callsign, airline, type, registration, altitude, speed, vertical rate, squawk and the usual route for that callsign. You can also follow it with the camera.
-- The sun follows the real time at the airport. At night the runway and taxiway lights and the aircraft navigation lights switch on. Clouds, rain and haze follow the current weather.
-- Pick an airport with the buttons, or link to one directly: `#HYD`, `#LHR`, `#DFW`.
+- A top-down, illustrated model of each airport inside a ring of drifting cloud. Runways, taxiways, aprons, terminals, roads, water and woods come from OpenStreetMap at true scale and heading. Grass, concrete, asphalt and water use textures drawn in code, and the runways carry painted numbers, threshold bars, touchdown-zone and centre-line markings.
+- Real aircraft drawn as small white models with airline-coloured tails, placed by their real latitude, longitude, altitude and track. They bank in turns, and labels appear as you zoom in.
+- A small panel with the airport picker, a flight list, attribution and airport details: local time, weather, wind, runways, the runway arrivals are landing on (worked out from aircraft on final), the latest METAR and the feed status.
+- Tap a plane, or search a callsign or tail number, to open its page: usual route, airline, model, tail number, altitude, speed, vertical rate, heading and squawk. You can follow it as it moves.
+- Day and night follow the real sun at each airport. At night the runway and taxiway lights and the aircraft navigation lights come on.
+- Drag to move, scroll or pinch to zoom, and double-click to zoom in. Link to an airport with `#HYD`, `#LHR` or `#DFW`.
 
 ## How the aircraft data works
 
-Public ADS-B APIs ([adsb.fi](https://adsb.fi), [adsb.lol](https://adsb.lol), airplanes.live and OpenSky) don't send CORS headers, so a page on GitHub Pages can't read them directly. This was checked from a real browser. The site handles that honestly:
+Public ADS-B APIs ([adsb.fi](https://adsb.fi), [adsb.lol](https://adsb.lol), airplanes.live and OpenSky) send no CORS headers, so a page on GitHub Pages can't read them directly. This was checked from a real browser.
 
-1. **Recent capture (default).** A scheduled GitHub Actions job ([`pages.yml`](.github/workflows/pages.yml)) runs [`scripts/capture.py`](scripts/capture.py) about every 10 minutes. It records about two minutes of positions around each airport from adsb.fi and adsb.lol (merged, because the two feeder networks see different aircraft), plus the latest METAR. Then it publishes everything with the site. The page replays that real capture in a loop and always shows when it was recorded. GitHub can delay scheduled runs, so captures may be older than 10 minutes, and the page marks a capture older than three hours as stale.
-2. **Live relay (optional).** If you run a small relay that adds the CORS header, the page polls it every 5 seconds instead. [`relay/worker.js`](relay/worker.js) is an example Cloudflare Worker. Set `RELAY_URL` in [`js/config.js`](js/config.js), or open the page with `?relay=https://your-relay.example`.
-3. **Unavailable.** If neither works, the page says live data is unavailable. You can then choose simulated demo traffic, which stays labelled **SIMULATED** for as long as it's on screen.
+1. **Live relay.** When a relay is configured, the page polls it every 5 seconds and the planes move in real time. [`relay/worker.js`](relay/worker.js) is a Cloudflare Worker version, and [`relay/space/`](relay/space) is a FastAPI version for any Docker host. Both serve only these three airports, cache each answer for about 4 seconds and space out upstream calls. Set `RELAY_URL` in [`js/config.js`](js/config.js), or open the page with `?relay=https://your-relay.example`.
+2. **Recent capture (fallback).** A scheduled GitHub Actions job ([`pages.yml`](.github/workflows/pages.yml)) runs [`scripts/capture.py`](scripts/capture.py) about every 10 minutes. It records about two minutes of positions around each airport from adsb.fi and adsb.lol (merged, since they see different aircraft), plus the latest METAR, and publishes them with the site. Without a relay, or if the relay is down, the page replays that real capture and the status card says how old it is.
+3. **Unavailable.** If neither works, the status card says live data is unavailable. You can then choose simulated demo traffic, which stays labelled as simulated.
 
 `?direct=1` makes the page try the public APIs straight from the browser first, in case they enable CORS later. `?time=2026-06-01T12:00Z` previews the lighting at another time; the aircraft stay real.
 
@@ -52,14 +52,15 @@ There's no build step. three.js loads from jsDelivr through an import map.
 | METAR | [aviationweather.gov](https://aviationweather.gov) | US government data |
 | 3D engine | [three.js](https://threejs.org) | MIT |
 
-The airport geometry was fetched once from Overpass and stored in `data/*.osm.json` (local metres around each airport's reference point), so the page doesn't depend on Overpass being up.
+The airport geometry was fetched once from Overpass (`scripts/fetch_osm.py`, `scripts/convert_osm.py`, `scripts/merge_relations.py`) and stored in `data/*.osm.json` (local metres around each airport's reference point), so the page doesn't depend on Overpass being up.
 
 ## Limitations
 
-- The data isn't truly live without a relay. The default view replays a real capture that's usually 10 to 30 minutes old.
+- Without a relay the planes aren't truly live. The fallback replays a real capture that's usually 10 to 30 minutes old.
 - ADS-B coverage depends on volunteer receivers. Coverage around Hyderabad is much thinner than around London or Dallas, so HYD often shows only a few aircraft, especially at night.
 - Altitudes are barometric. Aircraft on short final can read slightly below field elevation, and they're drawn at ground level in that case.
-- Aircraft are drawn several times larger than life so they read at diorama scale.
+- Aircraft are drawn about twice life size, and larger when zoomed out, so they stay visible.
+- Buildings are OSM footprints with simple roofs, so they're less detailed than hand-drawn map tiles.
 - GitHub turns off scheduled workflows in repositories with no activity for 60 days. Re-enable the workflow from the Actions tab if captures stop.
 
 ## Licence

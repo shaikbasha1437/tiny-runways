@@ -65,15 +65,16 @@ export class Feed {
     try {
       const j = await fn()
       this.ingest((j.ac || j.aircraft || []).map(rowFromReadsb).filter(Boolean), Date.now() / 1000)
-      this.setMode('live', { source, updated: Date.now() })
+      this.pollMs = CONFIG.POLL_MS
+      this.setMode('live', { source, upstream: j.source, updated: Date.now() })
       const loop = async () => {
         if (this.stopped) return
         try {
           const j2 = await fn()
           this.ingest((j2.ac || j2.aircraft || []).map(rowFromReadsb).filter(Boolean), Date.now() / 1000)
-          this.setMode('live', { source, updated: Date.now() })
+          this.setMode('live', { source, upstream: j2.source, updated: Date.now() })
         } catch (e) {
-          this.setMode('live', { source, updated: this.status?.updated, error: String(e.message || e) })
+          this.setMode('live', { ...this.status, error: String(e.message || e) })
         }
         this.timer = setTimeout(loop, CONFIG.POLL_MS)
       }

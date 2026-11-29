@@ -120,7 +120,7 @@ const classes = {}
 const getClass = (k) => (classes[k] ||= buildClass(k))
 const matCache = {}
 const mat = (c, extra = {}) => (matCache[c + JSON.stringify(extra)] ||= new THREE.MeshStandardMaterial({ color: c, roughness: 0.55, metalness: 0.05, flatShading: true, ...extra }))
-const SCALE = { heavy: 3.6, narrow: 4.2, regional: 4.5, light: 7, heli: 6, vehicle: 4 }
+const SCALE = { heavy: 1.7, narrow: 1.9, regional: 2.0, light: 3, heli: 3, vehicle: 2.2 }
 
 let navMats
 function navMaterials() {

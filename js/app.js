@@ -1,319 +1,330 @@
 import * as THREE from 'three'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js'
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
-import { HorizontalTiltShiftShader } from 'three/addons/shaders/HorizontalTiltShiftShader.js'
-import { VerticalTiltShiftShader } from 'three/addons/shaders/VerticalTiltShiftShader.js'
 import { AIRPORTS, ORDER } from './airports.js'
 import { makeProjector, distNm, bearing, UNIT } from './geo.js'
 import { sunPosition } from './sun.js'
 import { buildWorld } from './world.js'
+import { cloudTexture } from './textures.js'
 import { makePlane, makeBlob, airlineOf, classify } from './planes.js'
 import { Feed } from './data.js'
 
 const $ = (id) => document.getElementById(id)
-const isMobile = matchMedia('(max-width: 720px)').matches || navigator.maxTouchPoints > 1
+const hud = $('hud')
+const touch = matchMedia('(pointer: coarse)').matches
 
-// ---------- renderer, scene, camera ----------
+// ---------- renderer ----------
 let renderer
 try {
-  renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: true })
+  renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true })
 } catch (e) {
-  $('loading-text').textContent = 'WebGL is not available in this browser.'
+  $('welcome-text').textContent = 'This needs WebGL, which this browser has turned off.'
   throw e
 }
-renderer.setPixelRatio(Math.min(devicePixelRatio, isMobile ? 1.5 : 2))
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
 renderer.setSize(innerWidth, innerHeight)
 renderer.shadowMap.enabled = true
 renderer.shadowMap.type = THREE.PCFSoftShadowMap
-renderer.toneMapping = THREE.ACESFilmicToneMapping
-renderer.toneMappingExposure = 1.05
+renderer.outputColorSpace = THREE.SRGBColorSpace
 $('stage').appendChild(renderer.domElement)
+const canvas = renderer.domElement
 
 const scene = new THREE.Scene()
-scene.background = new THREE.Color('#bcd3dc')
-scene.fog = new THREE.Fog('#bcd3dc', 1600, 7000)
-const camera = new THREE.PerspectiveCamera(32, innerWidth / innerHeight, 2, 20000)
-const controls = new OrbitControls(camera, renderer.domElement)
-controls.enableDamping = true
-controls.dampingFactor = 0.08
-controls.maxPolarAngle = 1.32
-controls.minDistance = 25
-controls.maxDistance = 4200
-controls.screenSpacePanning = false
-controls.zoomSpeed = 1.1
-
-const hemi = new THREE.HemisphereLight('#eaf4ff', '#7d7358', 1.1)
-scene.add(hemi)
-const sun = new THREE.DirectionalLight('#fff4e0', 2.4)
+scene.background = new THREE.Color('#d9e0e3')
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 6000)
+camera.up.set(0, 0, -1) // north up
+const ambient = new THREE.AmbientLight('#ffffff', 1.25)
+const sun = new THREE.DirectionalLight('#fffaf0', 1.1)
 sun.castShadow = true
-sun.shadow.mapSize.set(isMobile ? 1024 : 2048, isMobile ? 1024 : 2048)
-sun.shadow.bias = -0.0004
-sun.shadow.normalBias = 0.6
-const sc = sun.shadow.camera
-sc.left = -450; sc.right = 450; sc.top = 450; sc.bottom = -450; sc.near = 10; sc.far = 4000
-scene.add(sun, sun.target)
+sun.shadow.mapSize.set(touch ? 2048 : 4096, touch ? 2048 : 4096)
+sun.shadow.bias = -0.0005
+sun.shadow.normalBias = 0.02
+sun.shadow.camera.near = 1; sun.shadow.camera.far = 8000
+scene.add(ambient, sun, sun.target)
 
-// ---------- post-processing: colour grade + tilt-shift ----------
-const composer = new EffectComposer(renderer)
-composer.setPixelRatio(renderer.getPixelRatio())
-composer.addPass(new RenderPass(scene, camera))
-const grade = new ShaderPass({
-  uniforms: { tDiffuse: { value: null }, sat: { value: 1.2 }, vig: { value: 0.22 } },
-  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-  fragmentShader: `uniform sampler2D tDiffuse; uniform float sat; uniform float vig; varying vec2 vUv;
-    void main(){ vec4 c = texture2D(tDiffuse, vUv); float l = dot(c.rgb, vec3(0.2126,0.7152,0.0722));
-      c.rgb = mix(vec3(l), c.rgb, sat); float d = distance(vUv, vec2(0.5)); c.rgb *= 1.0 - vig * smoothstep(0.35, 0.85, d); gl_FragColor = c; }`,
-})
-composer.addPass(grade)
-const hTilt = new ShaderPass(HorizontalTiltShiftShader)
-const vTilt = new ShaderPass(VerticalTiltShiftShader)
-composer.addPass(hTilt)
-composer.addPass(vTilt)
-composer.addPass(new OutputPass())
-function sizeTilt() {
-  const amt = isMobile ? 2.2 : 3.2
-  hTilt.uniforms.h.value = amt / innerWidth
-  vTilt.uniforms.v.value = amt / innerHeight
-  hTilt.uniforms.r.value = vTilt.uniforms.r.value = 0.5
-}
-sizeTilt()
+// ---------- the cloud ring around the model ----------
+const fog = new THREE.Mesh(new THREE.PlaneGeometry(40000, 40000), new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  uniforms: { uC: { value: new THREE.Vector2() }, uR: { value: 600 }, uT: { value: 0 }, uTex: { value: cloudTexture() }, uNight: { value: 0 }, uReveal: { value: 0 } },
+  vertexShader: 'varying vec2 vW; void main(){ vec4 w = modelMatrix * vec4(position,1.0); vW = w.xz; gl_Position = projectionMatrix * viewMatrix * w; }',
+  fragmentShader: `uniform vec2 uC; uniform float uR, uT, uNight, uReveal; uniform sampler2D uTex; varying vec2 vW;
+    void main(){
+      float a = texture2D(uTex, vW / 1500.0 + vec2(uT * 0.0016, uT * 0.0007)).r;
+      float b = texture2D(uTex, vW / 520.0 - vec2(uT * 0.0025, -uT * 0.0012)).r;
+      float c = texture2D(uTex, vW / 190.0 + vec2(uT * 0.004, 0.0)).r;
+      float n = a * 0.55 + b * 0.3 + c * 0.15;
+      float d = length(vW - uC) / uR;
+      float edge = smoothstep(0.93, 1.01, d + (n - 0.5) * 0.36);
+      // the welcome fog burns off from the middle outwards
+      edge = max(edge, 1.0 - smoothstep(0.0, 1.0, uReveal * 1.6 - d * 0.6));
+      vec3 col = mix(vec3(0.80, 0.83, 0.85), vec3(0.985, 0.99, 0.99), smoothstep(0.35, 0.75, n));
+      col *= mix(1.0, 0.33, uNight);
+      gl_FragColor = vec4(col, edge);
+    }`,
+}))
+fog.rotation.x = -Math.PI / 2
+fog.position.y = 2400
+fog.renderOrder = 10
+scene.add(fog)
 
-// On wide screens the side panel covers the left, so centre the view in the space beside it.
-function frameView() {
-  camera.aspect = innerWidth / innerHeight
-  const shift = innerWidth > 720 && !$('panel').classList.contains('collapsed') ? 360 : 0
-  if (shift) camera.setViewOffset(innerWidth, innerHeight, -shift / 2, 0, innerWidth, innerHeight)
-  else camera.clearViewOffset()
+// ---------- camera control: drag to pan, wheel/pinch to zoom ----------
+const view = { cx: 0, cz: 0, s: 1, minS: 0.03, maxS: 4, R: 600 } // s = scene units per CSS pixel
+let flyAnim = null, vel = { x: 0, z: 0 }
+function applyCamera() {
+  const w = innerWidth * view.s / 2, h = innerHeight * view.s / 2
+  camera.left = -w; camera.right = w; camera.top = h; camera.bottom = -h
+  camera.position.set(view.cx, 3000, view.cz)
+  camera.lookAt(view.cx, 0, view.cz)
   camera.updateProjectionMatrix()
 }
-addEventListener('resize', () => {
-  frameView()
-  renderer.setSize(innerWidth, innerHeight)
-  composer.setSize(innerWidth, innerHeight)
-  sizeTilt()
+function clampView() {
+  view.s = THREE.MathUtils.clamp(view.s, view.minS, view.maxS)
+  const lim = view.R * 1.05
+  const d = Math.hypot(view.cx - view.c0x, view.cz - view.c0z)
+  if (d > lim) { view.cx = view.c0x + (view.cx - view.c0x) * lim / d; view.cz = view.c0z + (view.cz - view.c0z) * lim / d }
+}
+function zoomAt(px, py, f) {
+  const wx = view.cx + (px - innerWidth / 2) * view.s, wz = view.cz + (py - innerHeight / 2) * view.s
+  view.s = THREE.MathUtils.clamp(view.s * f, view.minS, view.maxS)
+  view.cx = wx - (px - innerWidth / 2) * view.s; view.cz = wz - (py - innerHeight / 2) * view.s
+  clampView()
+}
+const pointers = new Map()
+let dragMoved = 0, lastPinch = null, lastMove = 0
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.setPointerCapture(e.pointerId)
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+  dragMoved = 0; vel = { x: 0, z: 0 }; flyAnim = null
+  if (pointers.size === 1) following = false
+  canvas.classList.add('dragging')
 })
+canvas.addEventListener('pointermove', (e) => {
+  const p = pointers.get(e.pointerId)
+  if (!p) { hover(e); return }
+  const dx = e.clientX - p.x, dy = e.clientY - p.y
+  p.x = e.clientX; p.y = e.clientY
+  if (pointers.size === 1) {
+    view.cx -= dx * view.s; view.cz -= dy * view.s
+    const now = performance.now(), dt = Math.max(8, now - lastMove); lastMove = now
+    vel = { x: -dx * view.s / dt * 16, z: -dy * view.s / dt * 16 }
+    dragMoved += Math.abs(dx) + Math.abs(dy)
+    if (dragMoved > 6) setFollow(false)
+  } else if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()]
+    const dist = Math.hypot(a.x - b.x, a.y - b.y), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2
+    if (lastPinch) { view.cx -= (mx - lastPinch.mx) * view.s; view.cz -= (my - lastPinch.my) * view.s; zoomAt(mx, my, lastPinch.d / dist) }
+    lastPinch = { d: dist, mx, my }
+    dragMoved += 10
+  }
+  clampView()
+})
+const endPointer = (e) => {
+  const was = pointers.size
+  pointers.delete(e.pointerId)
+  if (pointers.size < 2) lastPinch = null
+  if (!pointers.size) canvas.classList.remove('dragging')
+  if (was === 1 && dragMoved < 6 && e.type === 'pointerup') click(e)
+  if (performance.now() - lastMove > 80) vel = { x: 0, z: 0 }
+}
+canvas.addEventListener('pointerup', endPointer)
+canvas.addEventListener('pointercancel', endPointer)
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault(); flyAnim = null
+  zoomAt(e.clientX, e.clientY, Math.exp(e.deltaY * (e.ctrlKey ? 0.01 : 0.0018)))
+}, { passive: false })
+canvas.addEventListener('dblclick', (e) => { flyAnim = null; zoomAt(e.clientX, e.clientY, 0.5) })
+function flyTo(cx, cz, s, ms = 900) { flyAnim = { t0: performance.now(), ms, from: { ...view }, to: { cx, cz, s } } }
+
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); setLimits(); placeLive() })
 
 // ---------- state ----------
-let airport, proj, world, feed
-const planes = new Map() // hex -> {obj, blob, label, disp:{x,y,z,h}, data}
-let selected = null, following = false, showLabels = true
-const planeLayer = new THREE.Group()
-scene.add(planeLayer)
+let airport, proj, world, feed, center = [0, 0]
+const planes = new Map()
+let selected = null, following = false, nightF = 0, weather = null, metar = null
+const planeLayer = new THREE.Group(); scene.add(planeLayer)
 const routeCache = new Map()
-let nightF = 0
 
 // ---------- airport picker ----------
-const picker = $('airport-picker')
 for (const code of ORDER) {
-  const a = AIRPORTS[code]
   const b = document.createElement('button')
-  b.role = 'tab'
-  b.dataset.code = code
-  b.innerHTML = `<b>${code}</b><span>${a.city.split(' · ')[0]}</span>`
+  b.type = 'button'; b.dataset.code = code
+  b.innerHTML = `${code}<small>${AIRPORTS[code].city.split(' · ')[0]}</small>`
   b.addEventListener('click', () => { location.hash = code })
-  picker.appendChild(b)
+  $('airports').appendChild(b)
 }
 addEventListener('hashchange', () => loadAirport(codeFromHash()))
 function codeFromHash() { const c = location.hash.slice(1).toUpperCase(); return AIRPORTS[c] ? c : 'HYD' }
+
+function setLimits() {
+  const m = Math.min(innerWidth, innerHeight)
+  view.maxS = (view.R * 2 * 1.5) / m
+  view.minS = 0.03
+  clampView()
+}
+function homeScale() { return (view.R * 2 * 1.08) / Math.min(innerWidth, innerHeight) }
 
 async function loadAirport(code) {
   if (airport?.code === code) return
   airport = AIRPORTS[code]
   proj = makeProjector(airport)
-  for (const b of picker.children) b.setAttribute('aria-selected', String(b.dataset.code === code))
-  $('loading').classList.remove('done')
-  $('loading-text').textContent = `Building ${airport.name}…`
-  deselect()
+  for (const b of $('airports').children) b.setAttribute('aria-selected', String(b.dataset.code === code))
+  $('title').textContent = `Tiny ${code}`
+  $('intro-name').textContent = `${airport.name} (${code})`
+  document.title = `Tiny ${code} · Tiny Runways`
+  showPage('airport'); deselect()
   feed?.stop()
   for (const p of planes.values()) removePlane(p)
   planes.clear()
   if (world) { scene.remove(world.root); world.dispose(); world = null }
-  $('ap-name').textContent = `${airport.name} (${airport.code} / ${airport.icao})`
-  $('ap-city').textContent = airport.city
-  $('ap-wx').textContent = ''
-  $('ap-metar').hidden = true
-  scene.background.set(airport.sky)
-  document.querySelector('meta[name=theme-color]').content = airport.sky
-
+  const welcome = $('welcome')
+  welcome.classList.remove('open')
+  $('welcome-text').textContent = `Welcome to Tiny ${code}`
+  fog.material.uniforms.uReveal.value = 0
   try {
     const osm = await (await fetch(`data/${code}.osm.json`)).json()
     if (airport.code !== code) return
     world = buildWorld(osm, airport)
     scene.add(world.root)
-  } catch (e) {
-    console.error(e)
-    $('loading-text').textContent = 'Could not load the airport map.'
-    return
-  }
-  resetView(true)
-  updateSky(true)
-  setTimeout(() => $('loading').classList.add('done'), 150)
-
-  feed = new Feed(airport, renderStatus)
-  renderStatus({ mode: 'loading' })
+  } catch (e) { console.error(e); $('welcome-text').textContent = 'The airport map could not be loaded.'; return }
+  // frame the model: centre on the runways, ring just outside them
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity
+  for (const r of world.runways) for (const [x, z] of [r.a, r.b]) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z) }
+  center = [(x0 + x1) / 2, (z0 + z1) / 2]
+  view.R = Math.max(300, Math.hypot(x1 - x0, z1 - z0) / 2 + 130)
+  view.c0x = center[0]; view.c0z = center[1]
+  view.cx = center[0]; view.cz = center[1]
+  setLimits()
+  view.s = homeScale()
+  fog.material.uniforms.uC.value.set(center[0], center[1])
+  fog.material.uniforms.uR.value = view.R
+  const at = new URLSearchParams(location.search).get('at')?.split(',').map(Number)
+  if (at?.length === 3 && at.every(Number.isFinite)) { view.cx = center[0] + at[0]; view.cz = center[1] + at[1]; view.s = at[2] }
+  updateSky(); renderRunways()
+  feed = new Feed(airport, renderLive)
+  renderLive({ mode: 'loading' })
   feed.start()
-  loadWeather(code)
-  loadMetar(code)
+  loadWeather(code); loadMetar(code)
+  requestAnimationFrame(() => { welcome.classList.add('open'); revealT0 = performance.now() })
+}
+let revealT0 = 0
+
+// ---------- panel pages ----------
+function showPage(v) {
+  hud.dataset.view = v
+  for (const p of document.querySelectorAll('.page')) p.inert = p.id !== `${v}-page`
+  placeLive()
+}
+document.querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => { showPage(b.dataset.open.replace('-page', '')); if (b.dataset.open === 'flights-page') renderFlights(true) }))
+document.querySelectorAll('.back').forEach((b) => b.addEventListener('click', () => { if (hud.dataset.view === 'plane') deselect(); showPage('airport') }))
+$('details').addEventListener('toggle', placeLive)
+document.querySelectorAll('details.sub').forEach((d) => d.addEventListener('toggle', placeLive))
+function placeLive() { requestAnimationFrame(() => { const r = hud.getBoundingClientRect(); $('live').style.top = `${r.bottom + 8}px` }) }
+new ResizeObserver(placeLive).observe(hud)
+$('hud-toggle').addEventListener('click', () => {
+  const collapsed = hud.dataset.collapsed !== 'true'
+  hud.dataset.collapsed = String(collapsed)
+  $('hud-toggle').setAttribute('aria-expanded', String(!collapsed))
+})
+// search
+$('search-toggle').addEventListener('click', () => {
+  const on = hud.dataset.search !== 'true'
+  hud.dataset.search = String(on)
+  $('search').hidden = !on
+  $('search-toggle').setAttribute('aria-expanded', String(on))
+  if (on) $('search').focus(); else { $('search').value = ''; $('search-miss').hidden = true }
+})
+$('search').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return
+  const q = $('search').value.trim().toUpperCase().replace(/\s+/g, '')
+  if (!q) return
+  const hit = currentList.find((p) => [p.flight, p.reg, p.hex].some((s) => (s || '').toUpperCase().replace(/-/g, '') === q.replace(/-/g, '')))
+    || currentList.find((p) => [p.flight, p.reg].some((s) => (s || '').toUpperCase().includes(q)))
+  if (hit) { $('search-miss').hidden = true; select(hit.hex, true) } else { $('search-miss').textContent = `No flight matching “${$('search').value}” near ${airport.code} right now.`; $('search-miss').hidden = false; placeLive() }
+})
+
+// ---------- live status ----------
+function ago(sec) { return sec < 90 ? `${Math.max(0, Math.round(sec))} s ago` : sec < 5400 ? `${Math.round(sec / 60)} min ago` : `${(sec / 3600).toFixed(1)} h ago` }
+function renderLive(s) {
+  const el = $('live')
+  el.className = 'card ' + s.mode
+  let t = ''
+  if (s.mode === 'loading') t = 'Connecting…'
+  else if (s.mode === 'live') t = `Live · ${s.source === 'relay' ? (s.upstream || 'ADS-B') : s.source} · ${ago((Date.now() - s.updated) / 1000)}${s.error ? ' · retrying' : ''}`
+  else if (s.mode === 'replay') t = `Recorded ${ago(Date.now() / 1000 - s.capturedAt)} · replaying`
+  else if (s.mode === 'demo') t = 'Simulated demo traffic'
+  else t = 'Live data unavailable'
+  $('live-text').textContent = t
+  if (s.mode === 'none') { const b = document.createElement('button'); b.textContent = 'Demo'; b.title = 'Show simulated traffic'; b.onclick = () => feed.startDemo(); el.appendChild(b) } else el.querySelector('button')?.remove()
+  renderFeeds()
+}
+setInterval(() => feed?.status && renderLive(feed.status), 1000)
+function renderFeeds() {
+  const s = feed?.status || {}
+  const rows = []
+  if (s.mode === 'live') rows.push(['Aircraft', `live via ${s.source === 'relay' ? 'relay' : s.source}${s.upstream ? ' (' + s.upstream + ')' : ''}, every ${Math.round((feed.pollMs || 5000) / 1000)} s`])
+  else if (s.mode === 'replay') rows.push(['Aircraft', `capture from ${s.sources.join(' + ')}, ${ago(Date.now() / 1000 - s.capturedAt)}`])
+  else rows.push(['Aircraft', s.mode === 'demo' ? 'simulated' : 'unavailable'])
+  rows.push(['Weather', weather ? 'Open-Meteo' : '—'], ['METAR', metar ? 'aviationweather.gov' : '—'])
+  $('feeds').innerHTML = rows.map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join('')
 }
 
-function resetView(snap) {
-  let minX = -150, maxX = 150, minZ = -150, maxZ = 150
-  const rw = world?.runways || []
-  if (rw.length) { minX = minZ = Infinity; maxX = maxZ = -Infinity }
-  for (const r of rw) for (const [x, z] of [r.a, r.b]) { minX = Math.min(minX, x); maxX = Math.max(maxX, x); minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z) }
-  const ext = Math.max(maxX - minX, maxZ - minZ) / 2 + 60
-  const d = Math.min(3200, ext * (innerWidth < innerHeight ? 3.6 : 2.6))
-  const target = new THREE.Vector3((minX + maxX) / 2, 0, (minZ + maxZ) / 2)
-  const pos = target.clone().add(new THREE.Vector3(-0.35 * d, 0.72 * d, 0.62 * d))
-  following = false
-  $('d-follow')?.setAttribute('aria-pressed', 'false')
-  if (snap) { controls.target.copy(target); camera.position.copy(pos) } else { flyTo(target, pos) }
-  controls.update()
-}
-let fly = null
-function flyTo(target, pos) { fly = { t0: performance.now(), from: [controls.target.clone(), camera.position.clone()], to: [target, pos] } }
-
-// ---------- status ----------
-function ago(sec) {
-  if (sec < 90) return `${Math.round(sec)} s ago`
-  if (sec < 5400) return `${Math.round(sec / 60)} min ago`
-  return `${(sec / 3600).toFixed(1)} h ago`
-}
-function renderStatus(s) {
-  const el = $('status')
-  el.className = 'status ' + s.mode
-  let html = ''
-  if (s.mode === 'loading') html = 'Looking for aircraft…'
-  else if (s.mode === 'live') html = `<b>Live</b> · ${s.source} · updating every few seconds${s.error ? ' · last poll failed, retrying' : ''}`
-  else if (s.mode === 'replay') {
-    const age = Date.now() / 1000 - s.capturedAt
-    const t = new Date(s.capturedAt * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZone: airport.tz })
-    html = `<b>Recent capture</b>, replaying ${Math.round(s.span / 10) * 10 || 0} s of real traffic recorded ${ago(age)} (${t} local) from ${s.sources.join(' + ')}. Browsers can't read the ADS-B APIs directly, so a scheduled job records them.${age > 3 * 3600 ? ' <b>This capture is stale.</b>' : ''}`
-  } else if (s.mode === 'demo') html = '<b>SIMULATED demo traffic</b>, not real flights.'
-  else html = `<b>Live data unavailable.</b> ${s.reason || ''}<br><button class="chip" id="demo-btn">Show simulated demo traffic</button>`
-  el.innerHTML = `<span class="dot"></span><span>${html}</span>`
-  $('demo-btn')?.addEventListener('click', () => feed.startDemo())
-}
-setInterval(() => { if (feed?.status?.mode === 'replay') renderStatus(feed.status) }, 30000)
-
-// ---------- weather ----------
-const WMO = { 0: 'Clear', 1: 'Mostly clear', 2: 'Partly cloudy', 3: 'Overcast', 45: 'Fog', 48: 'Rime fog', 51: 'Light drizzle', 53: 'Drizzle', 55: 'Heavy drizzle', 61: 'Light rain', 63: 'Rain', 65: 'Heavy rain', 66: 'Freezing rain', 67: 'Freezing rain', 71: 'Light snow', 73: 'Snow', 75: 'Heavy snow', 77: 'Snow grains', 80: 'Showers', 81: 'Showers', 82: 'Heavy showers', 85: 'Snow showers', 86: 'Snow showers', 95: 'Thunderstorm', 96: 'Thunderstorm, hail', 99: 'Thunderstorm, hail' }
-let weather = null
+// ---------- weather, METAR, runways ----------
+const WMO = { 0: 'Clear', 1: 'Mostly clear', 2: 'Partly cloudy', 3: 'Overcast', 45: 'Fog', 48: 'Fog', 51: 'Drizzle', 53: 'Drizzle', 55: 'Drizzle', 61: 'Light rain', 63: 'Rain', 65: 'Heavy rain', 71: 'Snow', 73: 'Snow', 75: 'Heavy snow', 80: 'Showers', 81: 'Showers', 82: 'Heavy showers', 95: 'Thunderstorm', 96: 'Thunderstorm', 99: 'Thunderstorm' }
 async function loadWeather(code) {
   const a = AIRPORTS[code]
   try {
-    const u = `https://api.open-meteo.com/v1/forecast?latitude=${a.lat}&longitude=${a.lon}&current=temperature_2m,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,wind_gusts_10m,visibility,precipitation&wind_speed_unit=kn&timezone=auto`
-    const j = await (await fetch(u)).json()
-    if (airport.code !== code) return
-    weather = j.current
-    const c = weather
-    const f = Math.round(c.temperature_2m * 9 / 5 + 32)
-    const temp = code === 'DFW' ? `${f}°F / ${Math.round(c.temperature_2m)}°C` : `${Math.round(c.temperature_2m)}°C`
-    $('ap-wx').textContent = `${temp} · ${WMO[c.weather_code] ?? '—'} · wind ${String(Math.round(c.wind_direction_10m)).padStart(3, '0')}° ${Math.round(c.wind_speed_10m)} kt`
-    setWeatherScene(c)
-  } catch { $('ap-wx').textContent = 'Weather unavailable' }
+    const j = await (await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${a.lat}&longitude=${a.lon}&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m,visibility&wind_speed_unit=kn&timezone=auto`)).json()
+    if (airport.code === code) { weather = j.current; renderAirportLine() }
+  } catch { weather = null }
 }
-setInterval(() => airport && loadWeather(airport.code), 10 * 60 * 1000)
-
+setInterval(() => airport && loadWeather(airport.code), 600000)
 async function loadMetar(code) {
+  metar = null; $('metar').textContent = 'Not available.'; $('metar-age').textContent = ''
   try {
     const j = await (await fetch(`data/live/metar.json?v=${Math.floor(Date.now() / 60000)}`)).json()
-    const m = j.metar?.[code]
-    if (!m || airport.code !== code) return
-    $('ap-metar').textContent = m.rawOb
-    $('ap-metar').title = `METAR observed ${ago(Date.now() / 1000 - m.obsTime)}`
-    $('ap-metar').hidden = false
+    if (airport.code !== code || !j.metar?.[code]) return
+    metar = j.metar[code]
+    $('metar').textContent = metar.rawOb
+    $('metar-age').textContent = ago(Date.now() / 1000 - metar.obsTime)
   } catch { /* optional */ }
 }
-
-// clouds and rain driven by the current weather
-const cloudLayer = new THREE.Group(); scene.add(cloudLayer)
-let rain = null
-const cloudMat = () => new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 1, flatShading: true, transparent: true, opacity: 0.9, depthWrite: false })
-function setWeatherScene(c) {
-  for (const c of cloudLayer.children) c.userData.mat.dispose()
-  cloudLayer.clear()
-  const n = Math.round((c.cloud_cover / 100) * 14)
-  const geo = new THREE.IcosahedronGeometry(1, 1)
-  for (let i = 0; i < n; i++) {
-    const g = new THREE.Group()
-    g.userData.mat = cloudMat()
-    const puffs = 4 + Math.floor(Math.random() * 4)
-    for (let k = 0; k < puffs; k++) {
-      const m = new THREE.Mesh(geo, g.userData.mat)
-      const s = 14 + Math.random() * 18
-      m.scale.set(s * 1.3, s * 0.7, s)
-      m.position.set((k - puffs / 2) * 16 + Math.random() * 8, Math.random() * 6, Math.random() * 18 - 9)
-      m.castShadow = true
-      g.add(m)
-    }
-    g.position.set(Math.random() * 1800 - 900, 170 + Math.random() * 60, Math.random() * 1800 - 900)
-    cloudLayer.add(g)
+function renderAirportLine() {
+  const t = now().toLocaleTimeString([], { timeZone: airport.tz, hour: 'numeric', minute: '2-digit' })
+  const rows = [['Local time', t]]
+  if (weather) {
+    const c = Math.round(weather.temperature_2m), f = Math.round(weather.temperature_2m * 9 / 5 + 32)
+    rows.push(['Weather', `${airport.code === 'DFW' ? f + '°F' : c + '°C'} · ${WMO[weather.weather_code] ?? '—'}`], ['Wind', `${String(Math.round(weather.wind_direction_10m)).padStart(3, '0')}° at ${Math.round(weather.wind_speed_10m)} kt`])
   }
-  const dir = ((c.wind_direction_10m + 180) * Math.PI) / 180
-  const sp = Math.max(0.5, c.wind_speed_10m) * 0.514 / UNIT * 6
-  cloudLayer.userData.v = new THREE.Vector3(Math.sin(dir) * sp, 0, -Math.cos(dir) * sp)
-  // rain or snow
-  if (rain) { scene.remove(rain); rain.geometry.dispose(); rain = null }
-  const wet = c.precipitation > 0 || [51, 53, 55, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99].includes(c.weather_code)
-  const snow = [71, 73, 75, 77, 85, 86].includes(c.weather_code)
-  if (wet || snow) {
-    const N = isMobile ? 1500 : 3500
-    const pos = new Float32Array(N * 6)
-    for (let i = 0; i < N; i++) {
-      const x = Math.random() * 900 - 450, y = Math.random() * 260, z = Math.random() * 900 - 450
-      pos.set([x, y, z, x, y - (snow ? 0.6 : 5), z], i * 6)
-    }
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3))
-    rain = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: snow ? '#ffffff' : '#a9c4dc', transparent: true, opacity: 0.55 }))
-    rain.userData.speed = snow ? 12 : 140
-    scene.add(rain)
-  }
-  const vis = typeof c.visibility === 'number' ? c.visibility : 20000
-  scene.fog.far = Math.max(2200, Math.min(7500, vis / UNIT * 1.6))
-  scene.fog.near = scene.fog.far * 0.3
+  $('ap-line').innerHTML = rows.map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join('')
+}
+function renderRunways(flowEnds) {
+  const names = [...new Set(world.runways.map((r) => r.ref).filter(Boolean))]
+  $('runways').innerHTML = `<div><span>Runways</span><b>${esc(names.join(', '))}</b></div>` + (flowEnds ? `<div><span>Landing on</span><b>${esc(flowEnds)}</b></div>` : '')
 }
 
-// ---------- sky, sun, night ----------
-// ?time=2026-06-01T12:00Z previews the lighting at another moment (aircraft stay real)
+// ---------- sun and night ----------
 const timeParam = new URLSearchParams(location.search).get('time')
 const timeOffset = timeParam && !isNaN(Date.parse(timeParam)) ? Date.parse(timeParam) - Date.now() : 0
 const now = () => new Date(Date.now() + timeOffset)
-const dayCol = new THREE.Color(), nightCol = new THREE.Color('#2a3a52'), duskCol = new THREE.Color('#e9b38c'), tmpCol = new THREE.Color()
+const fogDay = new THREE.Color('#d9e0e3'), fogNight = new THREE.Color('#47525c')
 function updateSky() {
   if (!airport) return
   const { elevation, azimuth } = sunPosition(now(), airport.lat, airport.lon)
-  nightF = THREE.MathUtils.clamp((4 - elevation) / 10, 0, 1)
-  const dusk = THREE.MathUtils.clamp(1 - Math.abs(elevation - 2) / 10, 0, 1)
-  dayCol.set(airport.sky)
-  tmpCol.copy(dayCol).lerp(duskCol, dusk * 0.45).lerp(nightCol, nightF)
-  scene.background.copy(tmpCol)
-  scene.fog.color.copy(tmpCol)
-  const el = Math.max(elevation, 18) * Math.PI / 180 // keep shadows readable; moonlight at night
-  const az = (elevation > 0 ? azimuth : (azimuth + 180) % 360) * Math.PI / 180
+  nightF = THREE.MathUtils.clamp((3 - elevation) / 9, 0, 1)
+  const el = THREE.MathUtils.clamp(elevation, 38, 62) * Math.PI / 180
+  const az = (elevation > 0 ? azimuth : 200) * Math.PI / 180
   sun.userData.dir = new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el))
-  sun.intensity = THREE.MathUtils.lerp(2.5, 0.9, nightF)
-  sun.color.set(nightF > 0.6 ? '#9fb4ff' : '#fff1dc').lerp(duskCol, dusk * 0.5)
-  hemi.intensity = THREE.MathUtils.lerp(1.15, 0.6, nightF)
-  hemi.color.set(nightF > 0.5 ? '#9fb3d9' : '#eaf4ff')
-  renderer.toneMappingExposure = THREE.MathUtils.lerp(1.05, 0.9, nightF)
-  world?.setNight(THREE.MathUtils.clamp(nightF * 1.2, 0, 1))
+  ambient.intensity = THREE.MathUtils.lerp(1.25, 0.4, nightF)
+  ambient.color.set(nightF > 0.5 ? '#9fb2d6' : '#ffffff')
+  sun.intensity = THREE.MathUtils.lerp(1.1, 0.25, nightF)
+  scene.background.copy(fogDay).lerp(fogNight, nightF)
+  fog.material.uniforms.uNight.value = nightF * 0.85
+  world?.setNight(THREE.MathUtils.clamp(nightF * 1.3, 0, 1))
   document.body.classList.toggle('night', nightF > 0.5)
-  $('ap-time').textContent = now().toLocaleString([], { timeZone: airport.tz, weekday: 'short', hour: '2-digit', minute: '2-digit' }) + ' local'
+  renderAirportLine()
 }
 setInterval(updateSky, 15000)
 
 // ---------- aircraft ----------
-function removePlane(p) {
-  planeLayer.remove(p.obj, p.blob)
-  p.blob.material.dispose()
-  p.obj.userData.hit.geometry.dispose()
-  p.label?.remove()
-}
-
+function removePlane(p) { planeLayer.remove(p.obj, p.blob); p.blob.material.dispose(); p.label?.remove() }
 function phaseOf(p) {
   if (p.alt === -1) return 'gnd'
   if (p.alt == null) return 'cru'
@@ -329,19 +340,10 @@ function phaseOf(p) {
   }
   return 'cru'
 }
-
-function yFor(p) {
-  if (p.alt === -1 || p.alt == null) return 0
-  const agl = (p.alt - airport.elevFt) * 0.3048 / UNIT
-  return Math.max(p.phase === 'gnd' ? 0 : 0.8, agl)
-}
-
-let current = []
-let zoomScale = 1
+let currentList = [], zoomBoost = 1
 function updatePlanes(dt) {
   if (!feed) return
-  // grow the models a little as the camera pulls back so they stay readable
-  zoomScale = THREE.MathUtils.clamp(camera.position.distanceTo(controls.target) / 650, 1, 2.4)
+  zoomBoost = THREE.MathUtils.clamp(view.s / 0.3, 1, 4.5)
   const list = feed.snapshot()
   const seen = new Set()
   for (const p of list) {
@@ -350,278 +352,241 @@ function updatePlanes(dt) {
     p.phase = phaseOf(p)
     seen.add(p.hex)
     let e = planes.get(p.hex)
-    const kind = classify(p.type, p.cat)
     const [x, z] = proj.toXZ(p.lat, p.lon)
-    const y = yFor(p)
-    const show = p.alt == null || p.alt - airport.elevFt < 22000
+    const agl = p.alt == null || p.alt === -1 || p.phase === 'gnd' ? 0 : Math.max(0.6, (p.alt - airport.elevFt) * 0.3048 / UNIT)
+    const y = Math.min(agl, 2000)
     if (!e) {
       const al = airlineOf(p.flight)
-      const obj = makePlane(kind, al)
+      const obj = makePlane(classify(p.type, p.cat), al)
       const blob = makeBlob()
       planeLayer.add(obj, blob)
       e = { obj, blob, disp: { x, y, z, h: p.track ?? 0 }, airline: al, turn: 0 }
       planes.set(p.hex, e)
     }
     e.data = p
-    const k = 1 - Math.exp(-dt * 4)
-    const D = e.disp
-    const jump = Math.hypot(x - D.x, z - D.z) > 80
-    D.x = jump ? x : D.x + (x - D.x) * k
-    D.y = jump ? y : D.y + (y - D.y) * k
-    D.z = jump ? z : D.z + (z - D.z) * k
+    const k = 1 - Math.exp(-dt * 3), D = e.disp
+    const jump = Math.hypot(x - D.x, z - D.z) > 150
+    D.x = jump ? x : D.x + (x - D.x) * k; D.y = jump ? y : D.y + (y - D.y) * k; D.z = jump ? z : D.z + (z - D.z) * k
     if (p.track != null) {
       const diff = ((p.track - D.h + 540) % 360) - 180
-      const nh = (D.h + diff * Math.min(1, k * 1.2) + 360) % 360
-      e.turn = e.turn * 0.95 + ((((nh - D.h + 540) % 360) - 180) / Math.max(dt, 1e-3)) * 0.05
+      const nh = (D.h + diff * Math.min(1, k * 1.3) + 360) % 360
+      e.turn = e.turn * 0.94 + ((((nh - D.h + 540) % 360) - 180) / Math.max(dt, 1e-3)) * 0.06
       D.h = nh
     }
     const o = e.obj
-    o.visible = show
-    o.scale.setScalar(zoomScale)
+    const lift = 1 + Math.min(D.y, 300) / 500 // a touch bigger when higher, as if nearer the camera
+    o.scale.setScalar(zoomBoost * lift)
     o.position.set(D.x, D.y, D.z)
     o.rotation.y = -D.h * Math.PI / 180
-    const air = p.phase !== 'gnd' && D.y > 0.5
-    const pitch = air && p.gs ? Math.atan2((p.rate ?? 0) / 196.85, p.gs * 0.5144) : 0
-    o.userData.inner.rotation.x = THREE.MathUtils.clamp(pitch * 1.6, -0.25, 0.3)
+    const air = p.phase !== 'gnd'
     o.userData.inner.rotation.z = air ? THREE.MathUtils.clamp(-e.turn * 0.12, -0.45, 0.45) : 0
+    o.visible = Math.hypot(D.x - center[0], D.z - center[1]) < view.R * 1.15
     const nav = o.userData.nav
     nav.visible = nightF > 0.35
-    if (nav.visible && nav.userData.beacon) nav.userData.beacon.visible = (performance.now() + p.hex.charCodeAt(0) * 97) % 1200 < 140
-    const b = e.blob
-    b.visible = show && D.y < 400
-    b.position.set(D.x, 0.45, D.z)
-    const L = o.userData.length
-    b.scale.set(L * zoomScale * 1.1 * (1 + D.y / 120), L * zoomScale * 1.2 * (1 + D.y / 120), 1)
+    if (nav.visible && nav.userData.beacon) nav.userData.beacon.visible = (performance.now() + p.hex.charCodeAt(1) * 97) % 1200 < 140
+    const b = e.blob, L = o.userData.length * zoomBoost
+    b.visible = o.visible && D.y < 30
+    b.position.set(D.x, 0.3, D.z)
+    b.scale.set(L * 1.0, L * 1.1, 1)
     b.rotation.z = -D.h * Math.PI / 180
-    b.material.opacity = THREE.MathUtils.clamp(1 - D.y / 250, 0.08, 1)
+    b.material.opacity = 0.5 * (1 - D.y / 30)
   }
   for (const [hex, e] of planes) if (!seen.has(hex)) { removePlane(e); planes.delete(hex); if (selected === hex) deselect() }
-  current = list
+  currentList = list.filter((p) => p.lat != null)
 }
 
 // ---------- labels ----------
 const v3 = new THREE.Vector3()
 function updateLabels() {
-  const items = []
+  const showAll = view.s < 0.75
+  let n = 0
   for (const [hex, e] of planes) {
-    if (!e.obj.visible) { if (e.label) e.label.style.display = 'none'; continue }
     const isSel = hex === selected
-    if (!showLabels && !isSel) { if (e.label) e.label.style.display = 'none'; continue }
-    v3.copy(e.obj.position); v3.y += e.obj.userData.length * 0.35 + 2
-    const d = camera.position.distanceTo(v3)
-    v3.project(camera)
-    const on = v3.z < 1 && Math.abs(v3.x) < 1.05 && Math.abs(v3.y) < 1.05
-    if (!isSel && e.data.phase === 'gnd' && d > 900) { if (e.label) e.label.style.display = 'none'; continue }
-    items.push({ hex, e, isSel, d, on, sx: (v3.x + 1) / 2 * innerWidth, sy: (1 - v3.y) / 2 * innerHeight })
-  }
-  items.sort((a, b) => (b.isSel - a.isSel) || a.d - b.d)
-  let shown = 0
-  for (const it of items) {
-    const want = it.on && (it.isSel || shown < (isMobile ? 18 : 40))
-    if (!want) { if (it.e.label) it.e.label.style.display = 'none'; continue }
-    shown++
-    if (!it.e.label) { it.e.label = document.createElement('div'); it.e.label.className = 'tag'; $('labels').appendChild(it.e.label) }
-    const p = it.e.data
-    const txt = `${p.flight || p.reg || p.hex}<i>${p.phase === 'gnd' ? 'GND' : p.alt != null ? Math.round(p.alt / 100) * 100 + ' ft' : ''}</i>`
-    if (it.e.label._t !== txt) { it.e.label.innerHTML = txt; it.e.label._t = txt }
-    it.e.label.classList.toggle('sel', it.isSel)
-    it.e.label.style.display = ''
-    it.e.label.style.transform = `translate(${it.sx}px, ${it.sy}px) translate(-50%, -100%)`
-    it.e.label.style.left = '0'; it.e.label.style.top = '0'
+    let show = e.obj.visible && (isSel || (showAll && n < 90))
+    if (show) {
+      v3.copy(e.obj.position).project(camera)
+      const sx = (v3.x + 1) / 2 * innerWidth, sy = (1 - v3.y) / 2 * innerHeight
+      show = sx > -40 && sx < innerWidth + 40 && sy > -20 && sy < innerHeight + 20
+      if (show) {
+        n++
+        if (!e.label) { e.label = document.createElement('div'); e.label.className = 'tag'; $('labels').appendChild(e.label) }
+        const p = e.data
+        const txt = p.flight || p.reg || p.hex.toUpperCase()
+        if (e.label.textContent !== txt) e.label.textContent = txt
+        e.label.classList.toggle('sel', isSel)
+        const off = (e.obj.userData.length * e.obj.scale.x) / view.s / 2 + 4
+        e.label.style.transform = `translate(${sx}px, ${sy + off}px) translateX(-50%)`
+      }
+    }
+    if (e.label) e.label.style.display = show ? '' : 'none'
   }
 }
 
-// ---------- side panel ----------
-const PH = { arr: 'arriving', dep: 'departing', gnd: 'ground', cru: 'en route' }
-function updatePanel() {
+// ---------- flights list & details ----------
+const PHASE = { arr: 'Arriving', dep: 'Departing', gnd: 'On the ground', cru: 'Passing by' }
+function statusLine(p) {
+  if (p.phase === 'gnd') return (p.gs ?? 0) > 3 ? `Taxiing · ${Math.round(p.gs)} kt` : 'Parked'
+  const alt = p.alt != null ? `${Math.round(p.alt).toLocaleString()} ft` : ''
+  return `${PHASE[p.phase]}${alt ? ' · ' + alt : ''}`
+}
+function renderFlights(force) {
+  if (hud.dataset.view !== 'flights' && !force) return
+  const order = { arr: 0, dep: 1, gnd: 2, cru: 3 }
+  const rows = [...currentList].sort((a, b) => order[a.phase] - order[b.phase] || a.dist - b.dist).slice(0, 120)
+  const html = rows.map((p) => {
+    const info = routeCache.get(p.hex)
+    const sub = [p.type, p.reg, info?.short].filter(Boolean).join(' · ')
+    return `<li data-hex="${p.hex}"><b>${esc(p.flight || p.reg || p.hex.toUpperCase())}</b><span class="st">${esc(statusLine(p))}</span>${sub ? `<span class="sub">${esc(sub)}</span>` : ''}</li>`
+  }).join('') || '<li class="muted">No aircraft right now.</li>'
+  const ul = $('flights')
+  if (ul._h !== html) { ul.innerHTML = html; ul._h = html }
+}
+$('flights').addEventListener('click', (e) => { const li = e.target.closest('li[data-hex]'); if (li) select(li.dataset.hex, true) })
+
+function updateCounts() {
   if (!airport) return
-  const list = current.filter((p) => p.lat != null)
-  const cnt = { arr: 0, dep: 0, gnd: 0, cru: 0 }
-  for (const p of list) cnt[p.phase]++
-  $('c-total').textContent = list.length
-  $('c-arr').textContent = cnt.arr
-  $('c-dep').textContent = cnt.dep
-  $('c-gnd').textContent = cnt.gnd
-  // which way are arrivals landing? (from the real tracks, not a guess from the wind)
-  const finals = list.filter((p) => p.phase === 'arr' && p.dist < 12 && p.alt - airport.elevFt < 5000 && p.track != null)
-  if (finals.length && world?.runways.length) {
+  const c = { arr: 0, dep: 0, gnd: 0, cru: 0 }
+  for (const p of currentList) c[p.phase]++
+  $('flight-count').textContent = currentList.length ? String(currentList.length) : ''
+  $('counts').innerHTML = [['Tracked', currentList.length], ['Arriving', c.arr], ['Departing', c.dep], ['On the ground', c.gnd]].map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('')
+  const finals = currentList.filter((p) => p.phase === 'arr' && p.dist < 12 && p.alt - airport.elevFt < 5000 && p.track != null)
+  let flow = ''
+  if (finals.length && world) {
     let sx = 0, sy = 0
     for (const p of finals) { sx += Math.sin(p.track * Math.PI / 180); sy += Math.cos(p.track * Math.PI / 180) }
     const mean = (Math.atan2(sx, sy) * 180 / Math.PI + 360) % 360
     const ends = new Set()
-    for (const r of world.runways) for (const end of (r.ref || '').split('/')) {
-      const h = parseInt(end, 10) * 10
-      if (h && Math.abs(((h - mean + 540) % 360) - 180) < 25) ends.add(end)
-    }
-    $('flow').textContent = `Arrivals on final are heading ${String(Math.round(mean)).padStart(3, '0')}°${ends.size ? `, lining up for runway ${[...ends].sort().join(' / ')}` : ''}.`
-  } else $('flow').textContent = ''
-  const q = $('search').value.trim().toUpperCase()
-  const rows = list
-    .filter((p) => !q || [p.flight, p.reg, p.type, p.hex].some((s) => (s || '').toUpperCase().includes(q)))
-    .sort((a, b) => (a.phase === 'cru') - (b.phase === 'cru') || a.dist - b.dist)
-    .slice(0, 80)
-  const ul = $('flights')
-  const html = rows.map((p) => {
-    const al = planes.get(p.hex)?.airline || airlineOf(p.flight)
-    const alt = p.phase === 'gnd' ? `${Math.round(p.gs ?? 0)} kt` : `${p.alt != null ? Math.round(p.alt).toLocaleString() + ' ft' : '—'}`
-    return `<li data-hex="${p.hex}" class="${p.hex === selected ? 'sel' : ''}"><span class="sw" style="background:${al.tail}"></span><span class="cs">${esc(p.flight || p.reg || p.hex)}<span class="ty">${esc(p.type || '')}</span></span><span class="al">${alt}</span><span class="ph ${p.phase}">${PH[p.phase]}</span></li>`
-  }).join('')
-  if (ul._h !== html) { ul.innerHTML = html || '<li class="muted">No aircraft right now.</li>'; ul._h = html }
-  if (selected) renderDetail()
+    for (const r of world.runways) for (const end of (r.ref || '').split('/')) { const h = parseInt(end, 10) * 10; if (h && Math.abs(((h - mean + 540) % 360) - 180) < 25) ends.add(end) }
+    flow = [...ends].sort().join(', ')
+  }
+  renderRunways(flow)
+  renderAirportLine()
 }
-$('flights').addEventListener('click', (ev) => { const li = ev.target.closest('li[data-hex]'); if (li) select(li.dataset.hex, true) })
-$('search').addEventListener('input', () => { $('flights')._h = ''; updatePanel() })
-function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])) }
 
-// ---------- selection & detail ----------
+function setFollow(on) { following = on; $('follow').setAttribute('aria-pressed', String(on)) }
+$('follow').addEventListener('click', () => setFollow(!following))
 function select(hex, fly) {
   selected = hex
-  $('detail').hidden = false
+  showPage('plane')
   const e = planes.get(hex)
-  if (fly && e) {
-    const t = e.obj.position.clone()
-    const off = camera.position.clone().sub(controls.target).setLength(Math.max(120, Math.min(420, camera.position.distanceTo(controls.target) * 0.5)))
-    flyTo(t, t.clone().add(off))
-  }
-  renderDetail(true)
+  if (fly && e) flyTo(e.obj.position.x, e.obj.position.z, Math.min(view.s, 0.25))
+  setFollow(!!fly)
+  renderPlane()
   lookupRoute(hex)
 }
-function deselect() { selected = null; following = false; $('detail').hidden = true; $('d-follow').setAttribute('aria-pressed', 'false') }
-$('d-close').addEventListener('click', deselect)
-$('d-follow').addEventListener('click', () => {
-  following = !following
-  $('d-follow').setAttribute('aria-pressed', String(following))
-})
-
-function renderDetail() {
-  const e = planes.get(selected)
-  if (!e) return
-  const p = e.data
-  $('d-callsign').textContent = p.flight || p.reg || p.hex.toUpperCase()
-  const info = routeCache.get(p.hex)
-  $('d-airline').textContent = info?.airline || e.airline.name || (p.flight ? '' : 'No callsign broadcast')
-  $('d-route').textContent = info?.route || ''
-  const rows = [
-    ['Phase', PH[p.phase]],
-    ['Type', [p.type, info?.model].filter(Boolean).join(' · ') || '—'],
-    ['Registration', p.reg || '—'],
-    ['Altitude', p.alt === -1 ? 'On the ground' : p.alt != null ? `${Math.round(p.alt).toLocaleString()} ft` : '—'],
-    ['Ground speed', p.gs != null ? `${Math.round(p.gs)} kt` : '—'],
-    ['Vertical rate', p.rate != null && p.alt !== -1 ? `${p.rate > 0 ? '+' : ''}${Math.round(p.rate)} ft/min` : '—'],
-    ['Track', p.track != null ? `${String(Math.round(p.track)).padStart(3, '0')}°` : '—'],
-    ['From airport', `${p.dist.toFixed(1)} nm`],
-    ['Squawk', p.squawk || '—'],
+function deselect() { selected = null; setFollow(false); if (hud.dataset.view === 'plane') showPage('airport') }
+function renderPlane() {
+  const e = planes.get(selected); if (!e) return
+  const p = e.data, info = routeCache.get(p.hex) || {}
+  $('plane-title').textContent = p.flight || p.reg || p.hex.toUpperCase()
+  if (info.from) {
+    $('route').hidden = false
+    $('r-from').textContent = info.from; $('r-from-name').textContent = info.fromName || ''
+    $('r-to').textContent = info.to; $('r-to-name').textContent = info.toName || ''
+  } else $('route').hidden = true
+  const dl = (rows) => rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')
+  const a = dl([
+    ['Airline', info.airline || e.airline.name || '—'],
+    ['Model', info.model || p.type || '—'],
+    ['Tail number', p.reg || '—'],
     ['ICAO hex', p.hex.toUpperCase()],
-  ]
-  const html = rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')
-  if ($('d-grid')._h !== html) { $('d-grid').innerHTML = html; $('d-grid')._h = html }
+  ])
+  const f = dl([
+    ['Status', statusLine(p)],
+    ['Altitude', p.alt === -1 ? 'Ground' : p.alt != null ? `${Math.round(p.alt).toLocaleString()} ft` : '—'],
+    ['Speed', p.gs != null ? `${Math.round(p.gs)} kt` : '—'],
+    ['Vertical rate', p.rate != null && p.alt !== -1 ? `${p.rate > 0 ? '+' : ''}${Math.round(p.rate)} ft/min` : '—'],
+    ['Heading', p.track != null ? `${String(Math.round(p.track)).padStart(3, '0')}°` : '—'],
+    ['Distance', `${p.dist.toFixed(1)} nm from ${airport.code}`],
+    ['Squawk', p.squawk || '—'],
+  ])
+  if ($('plane-details')._h !== a) { $('plane-details').innerHTML = a; $('plane-details')._h = a }
+  if ($('plane-flight')._h !== f) { $('plane-flight').innerHTML = f; $('plane-flight')._h = f }
+  const s = feed?.status || {}
+  $('fresh').textContent = s.mode === 'live' ? `Updated ${ago((Date.now() - s.updated) / 1000)}` : s.mode === 'replay' ? `Recorded ${ago(Date.now() / 1000 - s.capturedAt)}` : s.mode === 'demo' ? 'Simulated' : ''
+  $('source').textContent = s.mode === 'live' ? (s.upstream || s.source) : s.mode === 'replay' ? s.sources.join(' + ') : ''
 }
-
 async function lookupRoute(hex) {
   if (routeCache.has(hex)) return
-  const e = planes.get(hex)
-  if (!e) return
-  const cs = e.data.flight
-  const info = {}
+  const e = planes.get(hex); if (!e) return
+  const cs = e.data.flight, info = {}
   routeCache.set(hex, info)
-  const tasks = []
-  if (cs && /^[A-Z]{3}\d/.test(cs)) {
-    tasks.push(fetch(`https://api.adsbdb.com/v0/callsign/${encodeURIComponent(cs)}`).then((r) => r.ok ? r.json() : null).then((j) => {
-      const fr = j?.response?.flightroute
-      if (!fr) return
-      if (fr.airline?.name) info.airline = fr.airline.name
-      const o = fr.origin, d = fr.destination
-      if (o && d) info.route = `${o.iata_code || o.icao_code} ${o.municipality ? '(' + o.municipality + ')' : ''} → ${d.iata_code || d.icao_code} ${d.municipality ? '(' + d.municipality + ')' : ''}  ·  usual route for this callsign`
-    }).catch(() => {}))
-  }
-  tasks.push(fetch(`https://api.adsbdb.com/v0/aircraft/${hex}`).then((r) => r.ok ? r.json() : null).then((j) => {
-    const a = j?.response?.aircraft
-    if (a) info.model = [a.manufacturer, a.type].filter(Boolean).join(' ')
+  const jobs = []
+  if (cs && /^[A-Z]{3}\d/.test(cs)) jobs.push(fetch(`https://api.adsbdb.com/v0/callsign/${encodeURIComponent(cs)}`).then((r) => (r.ok ? r.json() : null)).then((j) => {
+    const fr = j?.response?.flightroute; if (!fr) return
+    if (fr.airline?.name) info.airline = fr.airline.name
+    if (fr.origin && fr.destination) {
+      info.from = fr.origin.iata_code || fr.origin.icao_code; info.fromName = fr.origin.municipality || fr.origin.name
+      info.to = fr.destination.iata_code || fr.destination.icao_code; info.toName = fr.destination.municipality || fr.destination.name
+      info.short = `${info.from} → ${info.to}`
+    }
   }).catch(() => {}))
-  await Promise.all(tasks)
-  if (selected === hex) renderDetail()
+  jobs.push(fetch(`https://api.adsbdb.com/v0/aircraft/${hex}`).then((r) => (r.ok ? r.json() : null)).then((j) => {
+    const a = j?.response?.aircraft; if (a) info.model = [a.manufacturer, a.type].filter(Boolean).join(' ')
+  }).catch(() => {}))
+  await Promise.all(jobs)
+  if (selected === hex) renderPlane()
 }
 
-// clicks / taps on aircraft
+// picking
 const ray = new THREE.Raycaster(), ndc = new THREE.Vector2()
-let down = null
-renderer.domElement.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY] })
-renderer.domElement.addEventListener('pointerup', (e) => {
-  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6) return
+function pick(e) {
   ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1)
   ray.setFromCamera(ndc, camera)
-  const hits = []
-  for (const [hex, p] of planes) if (p.obj.visible) hits.push([hex, p.obj.userData.hit])
-  const res = ray.intersectObjects(hits.map((h) => h[1]), false)
-  if (res.length) { const h = hits.find((x) => x[1] === res[0].object); select(h[0], false) } else if (!following) deselect()
-})
-controls.addEventListener('start', () => { fly = null })
-
-// ---------- toolbar ----------
-function toggle(btn, fn) { btn.addEventListener('click', () => { const v = btn.getAttribute('aria-pressed') !== 'true'; btn.setAttribute('aria-pressed', String(v)); fn(v) }) }
-toggle($('t-labels'), (v) => { showLabels = v })
-toggle($('t-tilt'), (v) => { hTilt.enabled = vTilt.enabled = v })
-$('t-reset').addEventListener('click', () => resetView(false))
-$('collapse').addEventListener('click', () => {
-  const c = $('panel').classList.toggle('collapsed')
-  $('collapse').setAttribute('aria-expanded', String(!c))
-  $('collapse').textContent = c ? '▴' : '▾'
-  frameView()
-})
-if (isMobile && innerWidth < 720) { $('panel').classList.add('collapsed'); $('collapse').textContent = '▴' }
+  let best = null, bestD = Infinity
+  // generous: nearest plane within 14 px of the pointer
+  for (const [hex, p] of planes) {
+    if (!p.obj.visible) continue
+    v3.copy(p.obj.position).project(camera)
+    const d = Math.hypot((v3.x + 1) / 2 * innerWidth - e.clientX, (1 - v3.y) / 2 * innerHeight - e.clientY)
+    const r = Math.max(14, (p.obj.userData.length * p.obj.scale.x) / view.s / 2)
+    if (d < r && d < bestD) { best = hex; bestD = d }
+  }
+  return best
+}
+function click(e) { const hex = pick(e); if (hex) select(hex, false); else if (selected) deselect() }
+let hoverT = 0
+function hover(e) { if (performance.now() - hoverT < 60) return; hoverT = performance.now(); canvas.classList.toggle('clickable', !!pick(e)) }
 
 // ---------- loop ----------
 const clock = new THREE.Clock()
-let panelT = 0
+let slowT = 0
 function frame() {
   requestAnimationFrame(frame)
   const dt = Math.min(clock.getDelta(), 0.1)
+  if (flyAnim) {
+    const f = Math.min(1, (performance.now() - flyAnim.t0) / flyAnim.ms), s = f * f * (3 - 2 * f)
+    view.cx = THREE.MathUtils.lerp(flyAnim.from.cx, flyAnim.to.cx, s)
+    view.cz = THREE.MathUtils.lerp(flyAnim.from.cz, flyAnim.to.cz, s)
+    view.s = Math.exp(THREE.MathUtils.lerp(Math.log(flyAnim.from.s), Math.log(flyAnim.to.s), s))
+    if (f >= 1) flyAnim = null
+  } else if (!pointers.size && (Math.abs(vel.x) + Math.abs(vel.z)) > 1e-3) {
+    view.cx += vel.x * dt * 1000 / 16; view.cz += vel.z * dt * 1000 / 16
+    vel.x *= 0.9; vel.z *= 0.9; clampView()
+  }
   updatePlanes(dt)
-  if (fly) {
-    const f = Math.min(1, (performance.now() - fly.t0) / 1200)
-    const s = f * f * (3 - 2 * f)
-    controls.target.lerpVectors(fly.from[0], fly.to[0], s)
-    camera.position.lerpVectors(fly.from[1], fly.to[1], s)
-    if (f >= 1) fly = null
-  } else if (following && selected && planes.get(selected)) {
+  if (following && selected && planes.get(selected) && !flyAnim) {
     const t = planes.get(selected).obj.position
-    const delta = t.clone().sub(controls.target).multiplyScalar(Math.min(1, dt * 3))
-    controls.target.add(delta); camera.position.add(delta)
+    view.cx += (t.x - view.cx) * Math.min(1, dt * 4); view.cz += (t.z - view.cz) * Math.min(1, dt * 4)
   }
-  controls.update()
-  // keep the sun's shadow box around what we're looking at
+  applyCamera()
+  // shadow box follows the view
   if (sun.userData.dir) {
-    const span = THREE.MathUtils.clamp(camera.position.distanceTo(controls.target) * 0.75, 150, 900)
+    const sc = sun.shadow.camera, span = Math.min(1600, Math.max(innerWidth, innerHeight) * view.s * 0.6)
     sc.left = -span; sc.right = span; sc.top = span; sc.bottom = -span; sc.updateProjectionMatrix()
-    sun.target.position.copy(controls.target)
-    sun.position.copy(controls.target).addScaledVector(sun.userData.dir, 1500)
+    sun.target.position.set(view.cx, 0, view.cz)
+    sun.position.set(view.cx, 0, view.cz).addScaledVector(sun.userData.dir, 3000)
   }
-  // focus band of the tilt-shift follows the zoom: stronger when far away
-  const dist = camera.position.distanceTo(controls.target)
-  const amt = (isMobile ? 2 : 3) * THREE.MathUtils.clamp(dist / 900, 0.35, 1.4)
-  hTilt.uniforms.h.value = amt / innerWidth
-  vTilt.uniforms.v.value = amt / innerHeight
-  const camDist = camera.position.distanceTo(controls.target)
-  if (cloudLayer.userData.v) for (const c of cloudLayer.children) {
-    c.position.addScaledVector(cloudLayer.userData.v, dt)
-    for (const ax of ['x', 'z']) { if (c.position[ax] > 950) c.position[ax] -= 1900; if (c.position[ax] < -950) c.position[ax] += 1900 }
-    // fade clouds that drift close to the camera so they never block the view
-    c.userData.mat.opacity = THREE.MathUtils.clamp((camera.position.distanceTo(c.position) - camDist * 0.95) / (camDist * 0.4), 0, 0.85)
-    c.visible = c.userData.mat.opacity > 0.02
-  }
-  if (rain) {
-    rain.position.x = controls.target.x; rain.position.z = controls.target.z
-    const pa = rain.geometry.getAttribute('position'), a = pa.array, fall = rain.userData.speed * dt
-    for (let i = 1; i < a.length; i += 6) { a[i] -= fall; a[i + 3] -= fall; if (a[i + 3] < 0) { a[i] += 260; a[i + 3] += 260 } }
-    pa.needsUpdate = true
-  }
+  const u = fog.material.uniforms
+  u.uT.value += dt
+  if (revealT0) u.uReveal.value = Math.min(1, (performance.now() - revealT0) / 2600)
   updateLabels()
-  panelT += dt
-  if (panelT > 1) { panelT = 0; updatePanel() }
-  composer.render()
+  slowT += dt
+  if (slowT > 1) { slowT = 0; updateCounts(); renderFlights(); if (selected) renderPlane() }
+  renderer.render(scene, camera)
 }
-
-frameView()
+applyCamera()
 loadAirport(codeFromHash())
 frame()
-window.__tiny = { planes, get feed() { return feed }, camera, controls }
+window.__tiny = { planes, get feed() { return feed }, view, get world() { return world } }
+function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])) }
