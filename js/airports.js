@@ -10,7 +10,7 @@ export const AIRPORTS = {
     ground: '#a5bf86', grass: '#8fb06c', soil: '#6d5a45', sky: '#c3cfd8',
   },
   DFW: {
-    code: 'DFW', icao: 'KDFW', name: 'Dallas/Fort Worth International', city: 'Dallas–Fort Worth',
+    code: 'DFW', icao: 'KDFW', name: 'Dallas/Fort Worth International', city: 'Dallas–Fort Worth', short: 'Dallas',
     lat: 32.8998, lon: -97.0403, elevFt: 607, tz: 'America/Chicago',
     ground: '#bfc28f', grass: '#a3b274', soil: '#7d6247', sky: '#b9d2e2',
   },

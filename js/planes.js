@@ -137,13 +137,22 @@ export function makePlane(kind, airline) {
   const inner = new THREE.Group()
   g.add(inner)
   const body = kind === 'vehicle' ? '#f2c230' : '#f7f7f5'
-  if (c.body) inner.add(new THREE.Mesh(c.body, mat(body)))
-  if (c.wings) inner.add(new THREE.Mesh(c.wings, mat('#d5d9de')))
+  if (c.body) inner.add(new THREE.Mesh(c.body, mat(body, { emissive: body, emissiveIntensity: 0.28 })))
+  if (c.wings) inner.add(new THREE.Mesh(c.wings, mat('#dfe3e8', { emissive: '#dfe3e8', emissiveIntensity: 0.18 })))
   if (c.paint) inner.add(new THREE.Mesh(c.paint, mat(kind === 'vehicle' ? '#f2c230' : kind === 'heli' ? airline.accent : airline.tail)))
   if (c.dark) inner.add(new THREE.Mesh(c.dark, mat('#2b3440')))
   inner.traverse((o) => { if (o.isMesh) { o.castShadow = true } })
+  // a thin dark rim so a white plane still reads against white clouds or concrete
+  const rim = new THREE.Group()
+  for (const m of [...inner.children]) if (m.isMesh) { const r = new THREE.Mesh(m.geometry, rimMat); r.userData.rim = true; rim.add(r) }
+  rim.scale.set(1.12, 1, 1.07); rim.position.y = -0.35
+  inner.add(rim)
   const s = SCALE[kind]
   inner.scale.setScalar(s)
+  const drop = new THREE.Group()
+  for (const m of [...inner.children]) if (m.isMesh && !m.userData.rim && m !== rim) { const r = new THREE.Mesh(m.geometry, dropMat); r.userData.rim = true; drop.add(r) }
+  drop.scale.setScalar(s); drop.scale.y = 0.05; drop.visible = false
+  g.add(drop)
   // nav lights (shown at night): red left wingtip, green right, white tail, red beacon
   const nav = new THREE.Group()
   if (kind !== 'vehicle') {
@@ -162,9 +171,12 @@ export function makePlane(kind, airline) {
   const hit = new THREE.Mesh(new THREE.SphereGeometry(Math.max(4, (c.len * s) / 1.6), 8, 6), new THREE.MeshBasicMaterial({ visible: false }))
   hit.position.y = 1
   g.add(hit)
-  g.userData = { inner, nav, hit, kind, length: c.len * s }
+  g.userData = { inner, nav, hit, drop, kind, length: c.len * s }
   return g
 }
+
+const dropMat = new THREE.MeshBasicMaterial({ color: '#1d2733', transparent: true, opacity: 0.3, depthWrite: false })
+const rimMat = new THREE.MeshBasicMaterial({ color: '#1d2733', transparent: true, opacity: 0.6, depthWrite: false })
 
 // Soft round shadow under each aircraft (stays visible when real shadows fall off-map).
 let blobTex

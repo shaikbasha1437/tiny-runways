@@ -38,6 +38,7 @@ sun.shadow.mapSize.set(touch ? 2048 : 4096, touch ? 2048 : 4096)
 sun.shadow.bias = -0.0005
 sun.shadow.normalBias = 0.02
 sun.shadow.camera.near = 1; sun.shadow.camera.far = 8000
+ambient.layers.enableAll(); sun.layers.enableAll()
 scene.add(ambient, sun, sun.target)
 
 // ---------- the cloud ring around the model ----------
@@ -77,7 +78,8 @@ function applyCamera() {
 }
 function clampView() {
   view.s = THREE.MathUtils.clamp(view.s, view.minS, view.maxS)
-  const lim = view.R * 1.05
+  if (following) return
+  const lim = view.R * 2.6
   const d = Math.hypot(view.cx - view.c0x, view.cz - view.c0z)
   if (d > lim) { view.cx = view.c0x + (view.cx - view.c0x) * lim / d; view.cz = view.c0z + (view.cz - view.c0z) * lim / d }
 }
@@ -146,7 +148,7 @@ const routeCache = new Map()
 for (const code of ORDER) {
   const b = document.createElement('button')
   b.type = 'button'; b.dataset.code = code
-  b.innerHTML = `${code}<small>${AIRPORTS[code].city.split(' · ')[0]}</small>`
+  b.innerHTML = `${code}<small>${AIRPORTS[code].short || AIRPORTS[code].city.split(' · ')[0]}</small>`
   b.addEventListener('click', () => { location.hash = code })
   $('airports').appendChild(b)
 }
@@ -155,11 +157,17 @@ function codeFromHash() { const c = location.hash.slice(1).toUpperCase(); return
 
 function setLimits() {
   const m = Math.min(innerWidth, innerHeight)
-  view.maxS = (view.R * 2 * 1.5) / m
+  view.maxS = (view.R * 2 * 2.6) / m
   view.minS = 0.03
   clampView()
 }
-function homeScale() { return (view.R * 2 * 1.08) / Math.min(innerWidth, innerHeight) }
+function homeScale() { return (view.R * 2 * 1.08) / Math.min(innerWidth, innerHeight - freeTop()) }
+// on phones the panel sits over the top of the map, so centre the model in the space below it
+function freeTop() { return innerWidth <= 600 ? Math.min(innerHeight * 0.45, hud.getBoundingClientRect().bottom + 8 + $('live').offsetHeight + 8) : 0 }
+function goHome() {
+  view.s = homeScale()
+  view.cx = center[0]; view.cz = center[1] - (freeTop() / 2) * view.s
+}
 
 async function loadAirport(code) {
   if (airport?.code === code) return
@@ -190,9 +198,8 @@ async function loadAirport(code) {
   center = [(x0 + x1) / 2, (z0 + z1) / 2]
   view.R = Math.max(300, Math.hypot(x1 - x0, z1 - z0) / 2 + 130)
   view.c0x = center[0]; view.c0z = center[1]
-  view.cx = center[0]; view.cz = center[1]
   setLimits()
-  view.s = homeScale()
+  goHome()
   fog.material.uniforms.uC.value.set(center[0], center[1])
   fog.material.uniforms.uR.value = view.R
   const at = new URLSearchParams(location.search).get('at')?.split(',').map(Number)
@@ -341,11 +348,24 @@ function phaseOf(p) {
   return 'cru'
 }
 let currentList = [], zoomBoost = 1
+const L_AIR = 1, L_SEL = 2
+function setLayer(e, layer) {
+  if (e.layer === layer) return
+  e.layer = layer
+  e.obj.traverse((o) => o.layers.set(layer)); e.blob.layers.set(layer)
+}
+function setCastShadow(e, on) {
+  if (e.casts === on) return
+  e.casts = on
+  e.obj.userData.inner.traverse((o) => { if (o.isMesh) o.castShadow = on && !o.userData.rim })
+}
+const shadowDir = new THREE.Vector2(0.55, 0.55)
 function updatePlanes(dt) {
   if (!feed) return
   zoomBoost = THREE.MathUtils.clamp(view.s / 0.3, 1, 4.5)
   const list = feed.snapshot()
   const seen = new Set()
+  if (sun.userData.dir) shadowDir.set(-sun.userData.dir.x, -sun.userData.dir.z).normalize()
   for (const p of list) {
     if (p.lat == null) continue
     p.dist = distNm(airport.lat, airport.lon, p.lat, p.lon)
@@ -360,67 +380,128 @@ function updatePlanes(dt) {
       const obj = makePlane(classify(p.type, p.cat), al)
       const blob = makeBlob()
       planeLayer.add(obj, blob)
-      e = { obj, blob, disp: { x, y, z, h: p.track ?? 0 }, airline: al, turn: 0 }
+      e = { obj, blob, disp: { x, y, z, h: p.track ?? 0 }, airline: al, turn: 0, pop: 0 }
+      setLayer(e, L_AIR)
       planes.set(p.hex, e)
     }
-    e.data = p
-    const k = 1 - Math.exp(-dt * 3), D = e.disp
-    const jump = Math.hypot(x - D.x, z - D.z) > 150
-    D.x = jump ? x : D.x + (x - D.x) * k; D.y = jump ? y : D.y + (y - D.y) * k; D.z = jump ? z : D.z + (z - D.z) * k
+    e.data = p; e.dying = 0
+    const k = 1 - Math.exp(-dt * 4), D = e.disp
+    // a big gap between where the plane is drawn and where it should be means a fresh track or the
+    // replay starting over: pop it in at its new place instead of sliding it across the map
+    if (Math.hypot(x - D.x, z - D.z) > 15) { D.x = x; D.y = y; D.z = z; if (p.track != null) D.h = p.track; e.pop = 0 }
+    D.x += (x - D.x) * k; D.y += (y - D.y) * k; D.z += (z - D.z) * k
     if (p.track != null) {
       const diff = ((p.track - D.h + 540) % 360) - 180
       const nh = (D.h + diff * Math.min(1, k * 1.3) + 360) % 360
       e.turn = e.turn * 0.94 + ((((nh - D.h + 540) % 360) - 180) / Math.max(dt, 1e-3)) * 0.06
       D.h = nh
     }
+    e.pop = Math.min(1, e.pop + dt / 0.35)
+    placePlane(e, p.hex)
     const o = e.obj
-    const lift = 1 + Math.min(D.y, 300) / 500 // a touch bigger when higher, as if nearer the camera
-    o.scale.setScalar(zoomBoost * lift)
-    o.position.set(D.x, D.y, D.z)
-    o.rotation.y = -D.h * Math.PI / 180
-    const air = p.phase !== 'gnd'
-    o.userData.inner.rotation.z = air ? THREE.MathUtils.clamp(-e.turn * 0.12, -0.45, 0.45) : 0
-    o.visible = Math.hypot(D.x - center[0], D.z - center[1]) < view.R * 1.15
     const nav = o.userData.nav
     nav.visible = nightF > 0.35
     if (nav.visible && nav.userData.beacon) nav.userData.beacon.visible = (performance.now() + p.hex.charCodeAt(1) * 97) % 1200 < 140
-    const b = e.blob, L = o.userData.length * zoomBoost
-    b.visible = o.visible && D.y < 30
-    b.position.set(D.x, 0.3, D.z)
-    b.scale.set(L * 1.0, L * 1.1, 1)
-    b.rotation.z = -D.h * Math.PI / 180
-    b.material.opacity = 0.5 * (1 - D.y / 30)
   }
-  for (const [hex, e] of planes) if (!seen.has(hex)) { removePlane(e); planes.delete(hex); if (selected === hex) deselect() }
+  for (const [hex, e] of planes) {
+    if (seen.has(hex)) continue
+    if (selected === hex) deselect()
+    // shrink away rather than blink out
+    e.dying = (e.dying || 0) + dt
+    if (e.dying > 0.3) { removePlane(e); planes.delete(hex); continue }
+    e.pop = Math.max(0, 1 - e.dying / 0.3)
+    placePlane(e, hex)
+  }
   currentList = list.filter((p) => p.lat != null)
+}
+function placePlane(e, hex) {
+  const D = e.disp, o = e.obj
+  const ease = e.pop * e.pop * (3 - 2 * e.pop)
+  const lift = 1 + Math.min(D.y, 300) / 500 // a touch bigger when higher, as if nearer the camera
+  o.scale.setScalar(zoomBoost * lift * Math.max(0.001, ease))
+  o.position.set(D.x, D.y, D.z)
+  o.rotation.y = -D.h * Math.PI / 180
+  o.userData.inner.rotation.z = e.data.phase !== 'gnd' ? THREE.MathUtils.clamp(-e.turn * 0.12, -0.45, 0.45) : 0
+  o.visible = true
+  setLayer(e, hex === selected ? L_SEL : L_AIR)
+  // real shadows only near the ground; higher up a soft drop shadow keeps the plane readable over clouds
+  const inside = Math.hypot(D.x - center[0], D.z - center[1]) < view.R * 0.97
+  setCastShadow(e, D.y < 6 && inside)
+  const b = e.blob, L = o.userData.length * zoomBoost * lift * ease, drop = o.userData.drop
+  const low = D.y < 3
+  b.visible = low; drop.visible = !low
+  if (low) {
+    b.position.set(D.x, 0.3, D.z)
+    b.scale.set(L, L * 1.1, 1)
+    b.rotation.z = -D.h * Math.PI / 180
+    b.material.opacity = 0.5
+  } else {
+    // plane-shaped drop shadow a few pixels down-sun, so it reads as flying above the map and clouds
+    const sc = o.scale.x, off = Math.min(12, 5 + D.y / 60) * view.s / sc
+    const wx = shadowDir.x * off, wz = shadowDir.y * off, th = o.rotation.y
+    drop.position.set(wx * Math.cos(th) - wz * Math.sin(th), -4 / sc, wx * Math.sin(th) + wz * Math.cos(th))
+  }
 }
 
 // ---------- labels ----------
 const v3 = new THREE.Vector3()
+let hovered = null
+function screenOf(o) { v3.copy(o.position).project(camera); return [(v3.x + 1) / 2 * innerWidth, (1 - v3.y) / 2 * innerHeight] }
 function updateLabels() {
   const showAll = view.s < 0.75
-  let n = 0
+  // most important first: the selected plane, the hovered one, then aircraft in the air, nearest the field first
+  const cand = []
   for (const [hex, e] of planes) {
-    const isSel = hex === selected
-    let show = e.obj.visible && (isSel || (showAll && n < 90))
+    if (e.dying) { if (e.label) e.label.style.display = 'none'; continue }
+    const parked = e.data.phase === 'gnd' && (e.data.gs ?? 0) < 3
+    const pri = hex === selected ? 0 : hex === hovered ? 1 : !showAll || (parked && view.s > 0.2) ? -1 : e.data.phase === 'gnd' ? 3 : 2
+    if (pri < 0) { if (e.label) e.label.style.display = 'none'; continue }
+    cand.push([pri, e.data.dist ?? 99, hex, e])
+  }
+  cand.sort((a, b) => a[0] - b[0] || a[1] - b[1])
+  const boxes = []
+  // keep labels off the panel and the status card
+  for (const id of ['hud', 'live', 'hud-toggle']) { const el = $(id); if (el && el.offsetParent !== null && getComputedStyle(el).opacity !== '0') { const r = el.getBoundingClientRect(); boxes.push([r.left - 4, r.top - 4, r.right + 4, r.bottom + 4]) } }
+  // every aircraft on screen is an obstacle for other aircraft's labels
+  const icons = []
+  for (const [hex, e] of planes) {
+    if (e.dying) continue
+    const [sx, sy] = screenOf(e.obj)
+    if (sx < -40 || sx > innerWidth + 40 || sy < -40 || sy > innerHeight + 40) continue
+    const r = Math.max(5, (e.obj.userData.length * e.obj.scale.x) / view.s / 2 * 0.8)
+    icons.push([sx - r, sy - r, sx + r, sy + r, hex])
+  }
+  let ringShown = false
+  for (const [pri, , hex, e] of cand) {
+    const [sx, sy] = screenOf(e.obj)
+    const p = e.data
+    const txt = p.flight || p.reg || p.hex.toUpperCase()
+    const half = (e.obj.userData.length * e.obj.scale.x) / view.s / 2
+    const w = txt.length * 6.2 + (pri === 0 ? 10 : 2), h = pri === 0 ? 16 : 12
+    const lx = sx - w / 2, ly = sy + half * 1.08 + 5
+    const box = [lx - 2, ly - 1, lx + w + 2, ly + h + 1]
+    let show = sx > -40 && sx < innerWidth + 40 && sy > -20 && sy < innerHeight + 20
+    const hit = (q) => box[0] < q[2] && box[2] > q[0] && box[1] < q[3] && box[3] > q[1]
+    if (show && pri > 1) show = !boxes.some(hit) && !icons.some((q) => q[4] !== hex && hit(q))
     if (show) {
-      v3.copy(e.obj.position).project(camera)
-      const sx = (v3.x + 1) / 2 * innerWidth, sy = (1 - v3.y) / 2 * innerHeight
-      show = sx > -40 && sx < innerWidth + 40 && sy > -20 && sy < innerHeight + 20
-      if (show) {
-        n++
-        if (!e.label) { e.label = document.createElement('div'); e.label.className = 'tag'; $('labels').appendChild(e.label) }
-        const p = e.data
-        const txt = p.flight || p.reg || p.hex.toUpperCase()
-        if (e.label.textContent !== txt) e.label.textContent = txt
-        e.label.classList.toggle('sel', isSel)
-        const off = (e.obj.userData.length * e.obj.scale.x) / view.s / 2 + 4
-        e.label.style.transform = `translate(${sx}px, ${sy + off}px) translateX(-50%)`
-      }
+      boxes.push(box)
+      if (!e.label) { e.label = document.createElement('div'); e.label.className = 'tag'; $('labels').appendChild(e.label) }
+      if (e.label.textContent !== txt) e.label.textContent = txt
+      e.label.classList.toggle('sel', pri === 0)
+      e.label.classList.toggle('hov', pri === 1)
+      e.label.style.transform = `translate(${Math.round(sx)}px, ${Math.round(ly)}px) translateX(-50%)`
     }
     if (e.label) e.label.style.display = show ? '' : 'none'
+    if (pri === 0) {
+      const r = Math.max(14, half + 6)
+      selRing.style.width = selRing.style.height = `${r * 2}px`
+      selRing.style.transform = `translate(${Math.round(sx - r)}px, ${Math.round(sy - r)}px)`
+      ringShown = true
+    }
   }
+  selRing.style.display = ringShown ? '' : 'none'
 }
+const selRing = document.createElement('div'); selRing.id = 'sel-ring'; selRing.style.display = 'none'; $('labels').appendChild(selRing)
 
 // ---------- flights list & details ----------
 const PHASE = { arr: 'Arriving', dep: 'Departing', gnd: 'On the ground', cru: 'Passing by' }
@@ -470,6 +551,10 @@ function select(hex, fly) {
   showPage('plane')
   const e = planes.get(hex)
   if (fly && e) flyTo(e.obj.position.x, e.obj.position.z, Math.min(view.s, 0.25))
+  else if (e) {
+    const [sx, sy] = screenOf(e.obj), r = hud.getBoundingClientRect(), bottom = Math.max(r.bottom, $('live').getBoundingClientRect().bottom)
+    if (sx < r.right + 30 && sy < bottom + 30 && innerWidth > 600) flyTo(view.cx - (r.right + 30 + (innerWidth - r.right) / 2 - sx) * view.s * 0.6, view.cz, view.s, 600)
+  }
   setFollow(!!fly)
   renderPlane()
   lookupRoute(hex)
@@ -529,24 +614,22 @@ async function lookupRoute(hex) {
 }
 
 // picking
-const ray = new THREE.Raycaster(), ndc = new THREE.Vector2()
 function pick(e) {
-  ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1)
-  ray.setFromCamera(ndc, camera)
   let best = null, bestD = Infinity
-  // generous: nearest plane within 14 px of the pointer
+  // generous: nearest plane within 14 px of the pointer (22 px on touch screens)
   for (const [hex, p] of planes) {
-    if (!p.obj.visible) continue
+    if (p.dying) continue
     v3.copy(p.obj.position).project(camera)
     const d = Math.hypot((v3.x + 1) / 2 * innerWidth - e.clientX, (1 - v3.y) / 2 * innerHeight - e.clientY)
-    const r = Math.max(14, (p.obj.userData.length * p.obj.scale.x) / view.s / 2)
+    const r = Math.max(touch ? 22 : 14, (p.obj.userData.length * p.obj.scale.x) / view.s / 2)
     if (d < r && d < bestD) { best = hex; bestD = d }
   }
   return best
 }
 function click(e) { const hex = pick(e); if (hex) select(hex, false); else if (selected) deselect() }
 let hoverT = 0
-function hover(e) { if (performance.now() - hoverT < 60) return; hoverT = performance.now(); canvas.classList.toggle('clickable', !!pick(e)) }
+function hover(e) { if (performance.now() - hoverT < 50) return; hoverT = performance.now(); hovered = pick(e); canvas.classList.toggle('clickable', !!hovered) }
+canvas.addEventListener('pointerleave', () => { hovered = null })
 
 // ---------- loop ----------
 const clock = new THREE.Clock()
@@ -583,7 +666,22 @@ function frame() {
   updateLabels()
   slowT += dt
   if (slowT > 1) { slowT = 0; updateCounts(); renderFlights(); if (selected) renderPlane() }
+  render()
+}
+// Three passes so clouds never hide an aircraft: the map and clouds (aircraft included, so they cast
+// shadows), then every aircraft again on top of the clouds, then the selected one on top of everything.
+function render() {
+  const bg = scene.background
+  renderer.autoClear = true; renderer.shadowMap.autoUpdate = true
+  camera.layers.set(0); camera.layers.enable(L_AIR); camera.layers.enable(L_SEL)
   renderer.render(scene, camera)
+  renderer.autoClear = false; renderer.shadowMap.autoUpdate = false; scene.background = null
+  for (const layer of [L_AIR, L_SEL]) {
+    renderer.clearDepth()
+    camera.layers.set(layer)
+    renderer.render(scene, camera)
+  }
+  scene.background = bg; camera.layers.set(0); camera.layers.enable(L_AIR); camera.layers.enable(L_SEL)
 }
 applyCamera()
 loadAirport(codeFromHash())
