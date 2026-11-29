@@ -1,0 +1,6 @@
+data/live/*.json
+node_modules/
+__pycache__/
+*.png
+!docs/*.png
+raw_*.json

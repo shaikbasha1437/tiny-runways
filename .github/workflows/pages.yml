@@ -1,0 +1,42 @@
+name: Capture traffic and deploy
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Hygiene test
+        run: node --test test/hygiene.test.mjs
+      - name: Record two minutes of ADS-B traffic
+        run: python3 scripts/capture.py
+        env:
+          FRAMES: '12'
+          INTERVAL: '10'
+        # if the feeds are down, still publish the site; the page then says live data is unavailable
+        continue-on-error: true
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+      - id: deployment
+        uses: actions/deploy-pages@v4

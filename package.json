@@ -1,0 +1,12 @@
+{
+  "name": "tiny-runways",
+  "private": true,
+  "type": "module",
+  "description": "A miniature, tilt-shift model of HYD, LHR and DFW with real aircraft from open ADS-B data.",
+  "scripts": {
+    "start": "python3 -m http.server 8000",
+    "capture": "python3 scripts/capture.py",
+    "test": "node --test test/hygiene.test.mjs"
+  },
+  "license": "MIT"
+}
