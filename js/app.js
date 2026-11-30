@@ -8,7 +8,7 @@ import { airlineOf, paintOf } from './planes.js'
 import { resolveType } from './types.js'
 import { Fleet, renderThumb, outlineWidth } from './fleet.js'
 import { Feed } from './data.js'
-import { Imagery } from './imagery.js'
+import { Imagery, grade } from './imagery.js'
 
 const $ = (id) => document.getElementById(id)
 const hud = $('hud')
@@ -386,6 +386,8 @@ function updateSky() {
   scene.background.copy(fogDay).lerp(fogNight, nightF)
   fog.material.uniforms.uNight.value = nightF * 0.85
   world?.setNight(THREE.MathUtils.clamp(nightF * 1.3, 0, 1))
+  // the aerial photo was taken by day: dim and cool it after sunset
+  grade.value.set(THREE.MathUtils.lerp(1.22, 0.75, nightF), THREE.MathUtils.lerp(1.08, 0.95, nightF), THREE.MathUtils.lerp(0.05, -0.16, nightF), THREE.MathUtils.lerp(1, 0.3, nightF))
   document.body.classList.toggle('night', nightF > 0.5)
   renderAirportLine()
 }
