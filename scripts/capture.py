@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """Record a short window of real ADS-B traffic around each airport.
 
+Two ways to run it:
+  capture.py                 one short capture into data/live/ (published with the site)
+  capture.py --rolling DIR   keep a rolling ten-minute window in DIR, rewriting the files every
+                             PUBLISH seconds for DURATION seconds and calling PUBLISH_CMD after
+                             each write (the live-data workflow commits them to a data branch)
+
 The browser cannot call the public ADS-B APIs directly (they send no CORS
 headers), so a scheduled GitHub Actions job runs this script, keeps a couple
 of minutes of positions, and publishes them with the site. The page replays
@@ -84,7 +90,65 @@ def compact(a):
     ]
 
 
+def rolling(out):
+    """Poll every INTERVAL seconds, keep WINDOW seconds of frames, write every PUBLISH seconds."""
+    import subprocess
+    duration = float(os.environ.get("DURATION", "540"))
+    window = float(os.environ.get("WINDOW", "600"))
+    publish = float(os.environ.get("PUBLISH", "60"))
+    cmd = os.environ.get("PUBLISH_CMD", "")
+    os.makedirs(out, exist_ok=True)
+    caps = {}
+    for code in AIRPORTS:
+        # carry on from the window the previous run left, so the feed has no gap between runs
+        try:
+            with open(os.path.join(out, f"{code}.json")) as f:
+                old = json.load(f)
+            caps[code] = {"frames": [fr for fr in old.get("frames", []) if fr["t"] > time.time() - window], "sources": set(old.get("sources", []))}
+        except Exception:
+            caps[code] = {"frames": [], "sources": set()}
+    end, last_pub, n = time.time() + duration, 0.0, 0
+    while time.time() < end:
+        start = time.time()
+        for code, (lat, lon) in AIRPORTS.items():
+            try:
+                src, ac = fetch(lat, lon)
+                caps[code]["frames"].append({"t": round(time.time(), 1), "ac": [r for r in (compact(a) for a in ac) if r]})
+                caps[code]["sources"].update(src)
+            except Exception as e:
+                print(f"{code}: {str(e)[:160]}", file=sys.stderr)
+            caps[code]["frames"] = [fr for fr in caps[code]["frames"] if fr["t"] > time.time() - window]
+            time.sleep(1.2)
+        n += 1
+        if time.time() - last_pub >= publish:
+            for code, cap in caps.items():
+                if cap["frames"]:
+                    write_capture(out, code, cap)
+            if n % 5 == 1:
+                write_metar(out)
+            if cmd:
+                subprocess.run(cmd, shell=True, check=False)
+            last_pub = time.time()
+            print("published " + ", ".join(f"{c}={len(v['frames'])} frames" for c, v in caps.items()), flush=True)
+        time.sleep(max(0, INTERVAL - (time.time() - start)))
+
+
+def write_capture(out, code, cap):
+    doc = {
+        "airport": code,
+        "captured_at": cap["frames"][-1]["t"],
+        "radius_nm": RADIUS_NM,
+        "sources": sorted(cap["sources"]),
+        "fields": ["hex", "flight", "reg", "type", "lat", "lon", "alt_ft", "gs_kt", "track", "rate_fpm", "squawk", "cat"],
+        "frames": cap["frames"],
+    }
+    with open(os.path.join(out, f"{code}.json"), "w") as f:
+        json.dump(doc, f, separators=(",", ":"))
+
+
 def main():
+    if len(sys.argv) > 2 and sys.argv[1] == "--rolling":
+        return rolling(sys.argv[2])
     os.makedirs(OUT, exist_ok=True)
     caps = {code: {"frames": [], "sources": set(), "errors": []} for code in AIRPORTS}
     for i in range(FRAMES):
@@ -107,22 +171,13 @@ def main():
             print(f"{code}: no data ({cap['errors'][:1]})", file=sys.stderr)
             continue
         ok += 1
-        doc = {
-            "airport": code,
-            "captured_at": cap["frames"][-1]["t"],
-            "radius_nm": RADIUS_NM,
-            "sources": sorted(cap["sources"]),
-            "fields": ["hex", "flight", "reg", "type", "lat", "lon", "alt_ft", "gs_kt", "track", "rate_fpm", "squawk", "cat"],
-            "frames": cap["frames"],
-        }
-        with open(os.path.join(OUT, f"{code}.json"), "w") as f:
-            json.dump(doc, f, separators=(",", ":"))
+        write_capture(OUT, code, cap)
     write_metar()
     if ok == 0:
         sys.exit("no airport returned data")
 
 
-def write_metar():
+def write_metar(out=OUT):
     """Latest METAR for each field from aviationweather.gov (also not callable from a browser)."""
     ids = {"HYD": "VOHS", "LHR": "EGLL", "DFW": "KDFW"}
     url = "https://aviationweather.gov/api/data/metar?format=json&ids=" + ",".join(ids.values())
@@ -139,7 +194,7 @@ def write_metar():
         m = by_icao.get(icao)
         if m:
             doc[code] = {k: m.get(k) for k in ("rawOb", "obsTime", "temp", "dewp", "wdir", "wspd", "wgst", "visib", "altim", "fltCat")}
-    with open(os.path.join(OUT, "metar.json"), "w") as f:
+    with open(os.path.join(out, "metar.json"), "w") as f:
         json.dump({"fetched_at": round(time.time()), "metar": doc}, f, separators=(",", ":"))
 
 

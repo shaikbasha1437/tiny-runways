@@ -30,7 +30,8 @@ let directBlocked = !new URLSearchParams(location.search).has('direct')
 /**
  * Feed modes:
  *  live   – polled every few seconds from a relay (or a direct API, if the browser is allowed to read it)
- *  replay – the most recent capture published with the site by the scheduled job, replayed in a loop
+ *  replay – recorded positions: a recent rolling window played a few minutes behind real time
+ *           ("near live"), or an older capture replayed in a loop
  *  demo   – clearly labelled simulated traffic, only when the user asks for it
  *  none   – nothing available
  */
@@ -95,23 +96,29 @@ export class Feed {
     for (const [k, tr] of this.tracks) if (!seen.has(k) && t - tr.samples.at(-1).t > 60) this.tracks.delete(k)
   }
 
+  // Newest of the rolling window on the live-data branch and the capture published with the site.
+  async fetchCapture() {
+    const code = this.airport.code, v = Math.floor(Date.now() / 60000)
+    const urls = [CONFIG.LIVE_DATA_URL && `${CONFIG.LIVE_DATA_URL}${code}.json`, `data/live/${code}.json?v=${v}`].filter(Boolean)
+    const docs = (await Promise.allSettled(urls.map((u) => getJSON(u, 25000)))).map((r) => r.value).filter((d) => d?.frames?.length)
+    return docs.sort((a, b) => b.captured_at - a.captured_at)[0] || null
+  }
+
   async loadReplay() {
-    try {
-      const doc = await getJSON(`data/live/${this.airport.code}.json?v=${Math.floor(Date.now() / 60000)}`, 25000)
-      if (!doc.frames?.length) return false
-      this.useReplay(doc)
-      // check for a newer capture every two minutes
-      const poll = async () => {
-        if (this.stopped) return
-        try {
-          const d2 = await getJSON(`data/live/${this.airport.code}.json?v=${Math.floor(Date.now() / 60000)}`)
-          if (d2.captured_at > this.replay.capturedAt) this.useReplay(d2)
-        } catch { /* keep the old one */ }
-        this.timer = setTimeout(poll, 120000)
-      }
-      this.timer = setTimeout(poll, 120000)
-      return true
-    } catch { return false }
+    const doc = await this.fetchCapture().catch(() => null)
+    if (!doc) return false
+    this.useReplay(doc)
+    // the window is rewritten every minute; the CDN in front of it refreshes within five
+    const poll = async () => {
+      if (this.stopped) return
+      try {
+        const d2 = await this.fetchCapture()
+        if (d2 && d2.captured_at > this.replay.capturedAt) this.useReplay(d2)
+      } catch { /* keep the old one */ }
+      this.timer = setTimeout(poll, 60000)
+    }
+    this.timer = setTimeout(poll, 60000)
+    return true
   }
 
   useReplay(doc) {
@@ -120,9 +127,16 @@ export class Feed {
       if (!byHex.has(r[0])) byHex.set(r[0], [])
       byHex.get(r[0]).push(rec(r, f.t))
     }
-    const t0 = doc.frames[0].t, t1 = doc.frames.at(-1).t
-    this.replay = { byHex, t0, t1, span: Math.max(10, t1 - t0 + 10), wallStart: performance.now() / 1000, capturedAt: doc.captured_at, sources: doc.sources }
-    this.setMode('replay', { capturedAt: doc.captured_at, sources: doc.sources, frames: doc.frames.length, span: t1 - t0 })
+    const t0 = doc.frames[0].t, t1 = doc.frames.at(-1).t, now = Date.now() / 1000
+    // A recent window plays back continuously at a fixed delay behind real time ("near live").
+    // An old capture, or one that has run out, loops instead and is labelled as a recording.
+    let delay = null
+    if (now - t1 < 900 && t1 - t0 > 90) {
+      const old = this.replay?.delay
+      delay = old != null && now - old >= t0 && now - old <= t1 ? old : now - t1 + Math.min(t1 - t0 - 15, 330)
+    }
+    this.replay = { byHex, t0, t1, span: Math.max(10, t1 - t0 + 10), wallStart: performance.now() / 1000, capturedAt: doc.captured_at, sources: doc.sources, delay }
+    this.setMode('replay', { capturedAt: doc.captured_at, sources: doc.sources, frames: doc.frames.length, span: t1 - t0, delay })
   }
 
   startDemo() {
@@ -144,7 +158,12 @@ export class Feed {
       }
     } else if (this.mode === 'replay' && this.replay) {
       const R = this.replay
-      const tau = R.t0 + ((performance.now() / 1000 - R.wallStart) % R.span)
+      if (R.delay != null && now - R.delay > R.t1 + 5) {
+        // no newer window arrived in time: fall back to looping what we have
+        R.delay = null; R.wallStart = performance.now() / 1000
+        this.setMode('replay', { ...this.status, delay: null })
+      }
+      const tau = R.delay != null ? now - R.delay : R.t0 + ((performance.now() / 1000 - R.wallStart) % R.span)
       for (const list of R.byHex.values()) {
         if (tau < list[0].t - 1 || tau > list.at(-1).t + 10) continue
         let i = 0

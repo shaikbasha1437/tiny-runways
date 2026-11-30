@@ -9,6 +9,7 @@ import { resolveType } from './types.js'
 import { Fleet, renderThumb, outlineWidth } from './fleet.js'
 import { Feed } from './data.js'
 import { Imagery, grade } from './imagery.js'
+import { CONFIG } from './config.js'
 
 const $ = (id) => document.getElementById(id)
 const hud = $('hud')
@@ -312,13 +313,24 @@ function renderLive(s) {
     // be plain about it: this is a recording, and say how old
     const age = Date.now() / 1000 - s.capturedAt
     const at = new Date(s.capturedAt * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-    t = `Not live · recorded ${ago(age)}`
-    el.classList.toggle('stale', age > 600)
-    el.title = `Replaying traffic recorded at ${at} your time. Live updates need the relay (see the README).`
+    if (s.delay != null) {
+      t = `Near live · ${Math.max(1, Math.round(s.delay / 60))} min behind`
+      el.classList.remove('stale'); el.classList.add('near')
+      el.title = `Real positions played about ${Math.round(s.delay / 60)} minutes behind real time. Second-by-second updates need the relay (see the README).`
+    } else {
+      t = `Not live · recorded ${ago(age)}`
+      el.classList.toggle('stale', age > 600)
+      el.title = `Replaying traffic recorded at ${at} your time, in a loop. Live updates need the relay (see the README).`
+    }
   }
   else if (s.mode === 'demo') t = 'Simulated demo traffic'
   else t = 'Live data unavailable'
   $('live-text').textContent = t
+  // keep the intro honest about what the planes are right now
+  $('intro-feed').textContent = s.mode === 'live' ? 'updated every few seconds'
+    : s.mode === 'replay' ? (s.delay != null ? `played back about ${Math.max(1, Math.round(s.delay / 60))} minutes behind real time` : `replayed in a loop from a recording made ${ago(Date.now() / 1000 - s.capturedAt)}`)
+    : s.mode === 'demo' ? 'but live data is unavailable, so simulated traffic is shown'
+    : s.mode === 'loading' ? 'loading now' : 'when a feed is available (none is right now)'
   if (s.mode === 'none') { const b = document.createElement('button'); b.textContent = 'Demo'; b.title = 'Show simulated traffic'; b.onclick = () => feed.startDemo(); el.appendChild(b) } else el.querySelector('button')?.remove()
   renderFeeds()
 }
@@ -327,7 +339,7 @@ function renderFeeds() {
   const s = feed?.status || {}
   const rows = []
   if (s.mode === 'live') rows.push(['Aircraft', `live via ${s.source === 'relay' ? 'relay' : s.source}${s.upstream ? ' (' + s.upstream + ')' : ''}, every ${Math.round((feed.pollMs || 5000) / 1000)} s`])
-  else if (s.mode === 'replay') rows.push(['Aircraft', `capture from ${s.sources.join(' + ')}, ${ago(Date.now() / 1000 - s.capturedAt)}`])
+  else if (s.mode === 'replay') rows.push(['Aircraft', s.delay != null ? `${s.sources.join(' + ')}, about ${Math.round(s.delay / 60)} min behind real time` : `capture from ${s.sources.join(' + ')}, ${ago(Date.now() / 1000 - s.capturedAt)}, looped`])
   else rows.push(['Aircraft', s.mode === 'demo' ? 'simulated' : 'unavailable'])
   rows.push(['Weather', weather ? 'Open-Meteo' : '—'], ['METAR', metar ? 'aviationweather.gov' : '—'])
   $('feeds').innerHTML = rows.map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join('')
@@ -346,7 +358,9 @@ setInterval(() => airport && loadWeather(airport.code), 600000)
 async function loadMetar(code) {
   metar = null; $('metar').textContent = 'Not available.'; $('metar-age').textContent = ''
   try {
-    const j = await (await fetch(`data/live/metar.json?v=${Math.floor(Date.now() / 60000)}`)).json()
+    const got = await Promise.allSettled([CONFIG.LIVE_DATA_URL && `${CONFIG.LIVE_DATA_URL}metar.json`, `data/live/metar.json?v=${Math.floor(Date.now() / 60000)}`].filter(Boolean).map((u) => fetch(u).then((r) => r.json())))
+    const j = got.map((r) => r.value).filter((d) => d?.metar).sort((a, b) => b.fetched_at - a.fetched_at)[0]
+    if (!j) throw new Error('no METAR')
     if (airport.code !== code || !j.metar?.[code]) return
     metar = j.metar[code]
     $('metar').textContent = metar.rawOb
@@ -659,7 +673,7 @@ function renderPlane() {
   if ($('plane-details')._h !== a) { $('plane-details').innerHTML = a; $('plane-details')._h = a }
   if ($('plane-flight')._h !== f) { $('plane-flight').innerHTML = f; $('plane-flight')._h = f }
   const s = feed?.status || {}
-  $('fresh').textContent = s.mode === 'live' ? `Updated ${ago((Date.now() - s.updated) / 1000)}` : s.mode === 'replay' ? `Recorded ${ago(Date.now() / 1000 - s.capturedAt)}` : s.mode === 'demo' ? 'Simulated' : ''
+  $('fresh').textContent = s.mode === 'live' ? `Updated ${ago((Date.now() - s.updated) / 1000)}` : s.mode === 'replay' ? (s.delay != null ? `About ${Math.round(s.delay / 60)} min behind` : `Recorded ${ago(Date.now() / 1000 - s.capturedAt)}`) : s.mode === 'demo' ? 'Simulated' : ''
   $('source').textContent = s.mode === 'live' ? (s.upstream || s.source) : s.mode === 'replay' ? s.sources.join(' + ') : ''
 }
 async function lookupRoute(hex) {

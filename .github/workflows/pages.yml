@@ -3,9 +3,6 @@ name: Capture traffic and deploy
 on:
   push:
     branches: [main]
-  schedule:
-    # GitHub runs scheduled jobs late or skips them when busy; this is the shortest interval it allows
-    - cron: '*/5 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -28,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Hygiene test
         run: node --test test/hygiene.test.mjs
-      - name: Record three minutes of ADS-B traffic
+      - name: Record a short fallback capture (the live window comes from live.yml)
         run: python3 scripts/capture.py
         env:
           FRAMES: '18'

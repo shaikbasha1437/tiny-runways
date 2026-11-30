@@ -8,4 +8,7 @@ export const CONFIG = {
   RELAY_URL: '',
   POLL_MS: 5000,
   RADIUS_NM: 25,
+  // Rolling ten-minute window kept up to date by .github/workflows/live.yml. raw.githubusercontent.com
+  // allows cross-origin reads; it caches for up to five minutes, so the planes run a few minutes behind.
+  LIVE_DATA_URL: 'https://raw.githubusercontent.com/shaikbasha1437/tiny-runways/live-data/',
 }
