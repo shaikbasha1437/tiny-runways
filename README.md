@@ -1,6 +1,6 @@
 # Tiny Runways
 
-Tiny, live models of three airports with real aircraft on them:
+Tiny models of three airports with real aircraft on them, a few minutes behind real time (or live with a relay):
 
 - **HYD**: Rajiv Gandhi International, Hyderabad (Shamshabad)
 - **LHR**: London Heathrow
