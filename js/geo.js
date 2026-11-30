@@ -34,3 +34,7 @@ export function angleLerp(a, b, f) {
   const d = ((((b - a) % 360) + 540) % 360) - 180
   return (a + d * f + 360) % 360
 }
+export function makeUnprojector(ref) {
+  const k = Math.cos((ref.lat * Math.PI) / 180)
+  return (x, z) => [ref.lat - (z * UNIT / R) * 180 / Math.PI, ref.lon + (x * UNIT / (R * k)) * 180 / Math.PI]
+}

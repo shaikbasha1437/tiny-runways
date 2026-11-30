@@ -97,7 +97,7 @@ export class Feed {
 
   async loadReplay() {
     try {
-      const doc = await getJSON(`data/live/${this.airport.code}.json?v=${Math.floor(Date.now() / 60000)}`)
+      const doc = await getJSON(`data/live/${this.airport.code}.json?v=${Math.floor(Date.now() / 60000)}`, 25000)
       if (!doc.frames?.length) return false
       this.useReplay(doc)
       // check for a newer capture every two minutes

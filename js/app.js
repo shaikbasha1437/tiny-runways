@@ -4,10 +4,11 @@ import { makeProjector, distNm, bearing, UNIT } from './geo.js'
 import { sunPosition } from './sun.js'
 import { buildWorld } from './world.js'
 import { cloudTexture } from './textures.js'
-import { airlineOf } from './planes.js'
+import { airlineOf, paintOf } from './planes.js'
 import { resolveType } from './types.js'
 import { Fleet, renderThumb, outlineWidth } from './fleet.js'
 import { Feed } from './data.js'
+import { Imagery } from './imagery.js'
 
 const $ = (id) => document.getElementById(id)
 const hud = $('hud')
@@ -139,7 +140,43 @@ canvas.addEventListener('wheel', (e) => {
 canvas.addEventListener('dblclick', (e) => { flyAnim = null; zoomAt(e.clientX, e.clientY, 0.5) })
 function flyTo(cx, cz, s, ms = 900) { flyAnim = { t0: performance.now(), ms, from: { ...view }, to: { cx, cz, s } } }
 
-addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); setLimits(); placeLive() })
+// ---------- finishing pass: tilt-shift softness at the top and bottom, a vignette, a light grade ----------
+const usePost = !touch && new URLSearchParams(location.search).get('post') !== '0'
+const postRT = usePost ? new THREE.WebGLRenderTarget(1, 1, { samples: 4, type: THREE.HalfFloatType }) : null
+const postScene = new THREE.Scene(), postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1)
+const postMat = new THREE.ShaderMaterial({
+  uniforms: { tDiffuse: { value: postRT?.texture }, uRes: { value: new THREE.Vector2(1, 1) }, uAmt: { value: 2.6 } },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+  fragmentShader: `uniform sampler2D tDiffuse; uniform vec2 uRes; uniform float uAmt; varying vec2 vUv;
+    void main() {
+      vec3 c = texture2D(tDiffuse, vUv).rgb;
+      float r = smoothstep(0.2, 0.5, abs(vUv.y - 0.5)) * uAmt;
+      if (r > 0.25) {
+        vec3 acc = c;
+        for (int i = 0; i < 12; i++) {
+          float a = float(i) * 2.39996, rr = sqrt((float(i) + 0.5) / 12.0) * r;
+          acc += texture2D(tDiffuse, vUv + vec2(cos(a), sin(a)) * rr / uRes).rgb;
+        }
+        c = acc / 13.0;
+      }
+      vec2 q = (vUv - 0.5) * vec2(1.0, 1.15);
+      c *= 1.0 - dot(q, q) * 0.42;
+      float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      c = mix(vec3(l), c, 1.06);
+      gl_FragColor = vec4(max(c, 0.0), 1.0);
+      #include <colorspace_fragment>
+    }`,
+  depthTest: false, depthWrite: false,
+})
+postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat))
+function sizePost() {
+  if (!postRT) return
+  const d = renderer.getPixelRatio()
+  postRT.setSize(Math.round(innerWidth * d), Math.round(innerHeight * d)); postMat.uniforms.uRes.value.set(innerWidth * d, innerHeight * d)
+  postMat.uniforms.uAmt.value = 2.6 * d
+}
+sizePost()
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); sizePost(); setLimits(); placeLive() })
 
 // ---------- state ----------
 let airport, proj, world, feed, center = [0, 0]
@@ -196,8 +233,13 @@ async function loadAirport(code) {
   fog.material.uniforms.uReveal.value = 0
   try {
     const osm = await (await fetch(`data/${code}.osm.json`)).json()
+    osmData = osm
     if (airport.code !== code) return
-    world = buildWorld(osm, airport)
+    const qs = new URLSearchParams(location.search)
+    useImagery = qs.get('imagery') !== '0'
+    const extra = useImagery ? await fetch(`data/${code}.extra.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null) : null
+    if (airport.code !== code) return
+    world = buildWorld(osm, airport, { imagery: useImagery, extra, layers: qs.get('layers')?.split(',') })
     scene.add(world.root)
   } catch (e) { console.error(e); $('welcome-text').textContent = 'The airport map could not be loaded.'; return }
   // frame the model: centre on the runways, ring just outside them
@@ -208,6 +250,9 @@ async function loadAirport(code) {
   view.c0x = center[0]; view.c0z = center[1]
   setLimits()
   goHome()
+  imagery?.dispose(); imagery = null
+  $('credit').hidden = !useImagery
+  if (useImagery) imagery = new Imagery(scene, airport, center, view.R, { aprons: osmData.apron.map((f) => f.pts.map(([e, n]) => [e / 10, -n / 10])), maskSize: 2048, maxZ: touch ? 18 : 19, anisotropy: Math.min(8, renderer.capabilities.getMaxAnisotropy()) })
   fog.material.uniforms.uC.value.set(center[0], center[1])
   fog.material.uniforms.uR.value = view.R
   const at = new URLSearchParams(location.search).get('at')?.split(',').map(Number)
@@ -219,7 +264,7 @@ async function loadAirport(code) {
   loadWeather(code); loadMetar(code)
   requestAnimationFrame(() => { welcome.classList.add('open'); revealT0 = performance.now() })
 }
-let revealT0 = 0
+let revealT0 = 0, roofT = 0, roofKey = '', imagery = null, useImagery = true, osmData = null
 
 // ---------- panel pages ----------
 function showPage(v) {
@@ -373,7 +418,7 @@ function updatePlanes(dt) {
   if (!feed) return
   // aircraft stay close to true size like a model; zoomed far out they grow a little so they can still be seen
   zoomBoost = THREE.MathUtils.clamp(view.s / 0.45, 1, 1.8)
-  outlineWidth.value = Math.min(view.s * 1.25, 0.14)
+  outlineWidth.value = Math.min(view.s * 1.6, 0.14)
   const list = feed.snapshot()
   const seen = new Set()
   for (const p of list) {
@@ -386,23 +431,24 @@ function updatePlanes(dt) {
     const agl = p.alt == null || p.alt === -1 || p.phase === 'gnd' ? 0 : Math.max(0.6, (p.alt - airport.elevFt) * 0.3048 / UNIT)
     const y = visAlt(agl)
     if (!e) {
-      const al = airlineOf(p.flight)
+      const al = airlineOf(p.flight || p.reg)
       const type = resolveType(p.type, p.cat, p.flight)
       // a stand-in object that carries the transform; the fleets draw the actual model
       const obj = new THREE.Object3D(), inner = new THREE.Object3D()
       obj.add(inner)
-      e = { obj, type, disp: { x, y, z, h: p.track ?? 0 }, airline: al, tailCol: new THREE.Color(al.tail), engCol: new THREE.Color(al.accent), turn: 0, pop: 0, nav: 0 }
+      e = { obj, type, disp: { x, y, z, h: p.track ?? 0 }, airline: al, paint: paintOf(al, type.spec.vehicle), turn: 0, pop: 0, nav: 0 }
       sizeProxy(e)
       planes.set(p.hex, e)
     }
     e.data = p; e.dying = 0
     // callsigns and type codes often arrive a few messages after the first position
-    const sig = `${p.flight}|${p.type}|${p.cat}`
+    const sig = `${p.flight}|${p.reg}|${p.type}|${p.cat}`
     if (e.sig !== sig) {
       if (e.sig !== undefined) {
-        e.airline = airlineOf(p.flight); e.tailCol.set(e.airline.tail); e.engCol.set(e.airline.accent)
+        e.airline = airlineOf(p.flight || p.reg)
         const type = resolveType(p.type, p.cat, p.flight)
         if (type.key !== e.type.key) { e.type = type; sizeProxy(e) }
+        e.paint = paintOf(e.airline, e.type.spec.vehicle)
         if (selected === p.hex) thumbFor = null
       }
       e.sig = sig
@@ -435,7 +481,7 @@ function updatePlanes(dt) {
   fleetAir.begin(); fleetSel.begin()
   for (const [hex, e] of planes) {
     e.obj.updateMatrixWorld(true)
-    ;(hex === selected ? fleetSel : fleetAir).add(e.type, e.obj.userData.inner.matrixWorld, e.dropM, e.tailCol, e.engCol, e.nav)
+    ;(hex === selected ? fleetSel : fleetAir).add(e.type, e.obj.userData.inner.matrixWorld, e.dropM, e.paint, e.nav, e.data.phase === 'gnd' || (e.disp.y < 2.5 && (e.data.rate ?? 0) < 400))
   }
   fleetAir.end(); fleetSel.end()
 }
@@ -583,9 +629,9 @@ function deselect() { selected = null; thumbFor = null; setFollow(false); if (hu
 function renderPlane() {
   const e = planes.get(selected); if (!e) return
   const p = e.data, info = routeCache.get(p.hex) || {}
-  const al = airlineOf(p.flight), num = /^[A-Z]{3}\d/.test(p.flight || '') && al.name ? p.flight.slice(3) : null
+  const al = airlineOf(p.flight || p.reg), num = /^[A-Z]{3}\d/.test(p.flight || '') && al.name ? p.flight.slice(3) : null
   $('plane-title').textContent = num ? `${al.name} ${num}` : p.flight || p.reg || p.hex.toUpperCase()
-  if (thumbFor !== selected) { thumbFor = selected; try { renderThumb($('plane-thumb'), e.type, e.tailCol, e.engCol) } catch (err) { console.warn(err) } }
+  if (thumbFor !== selected) { thumbFor = selected; try { renderThumb($('plane-thumb'), e.type, e.paint, e.data.phase === 'gnd') } catch (err) { console.warn(err) } }
   if (info.from) {
     $('route').hidden = false
     $('r-from').textContent = info.from; $('r-from-name').textContent = info.fromName || ''
@@ -686,6 +732,24 @@ function frame() {
   const u = fog.material.uniforms
   u.uT.value += dt
   if (revealT0) u.uReveal.value = Math.min(1, (performance.now() - revealT0) / 2600)
+  if (imagery && !imagery.ok && imagery.failures > 12) {
+    // the imagery service can't be reached: fall back to the drawn map
+    console.warn('Imagery unavailable, using the drawn map')
+    imagery.dispose(); imagery = null; useImagery = false
+    scene.remove(world.root); world.dispose(); world = buildWorld(osmData, airport, {}); scene.add(world.root)
+    $('credit').hidden = true
+  }
+  if (imagery) {
+    const hw = innerWidth * view.s / 2 + 20, hh = innerHeight * view.s / 2 / SIN_T + 20
+    imagery.update(view.cx - hw, view.cx + hw, view.cz - hh, view.cz + hh, view.s / Math.min(devicePixelRatio, 2))
+    roofT += dt
+    const key = `${view.cx.toFixed(0)},${view.cz.toFixed(0)},${view.s.toFixed(3)},${imagery.version}`
+    if (roofT > 0.35 && key !== roofKey) {
+      roofT = 0; roofKey = key
+      const r = Math.max(hw, hh) * 1.15
+      imagery.renderRoof(renderer, view.cx - r, view.cx + r, view.cz - r - 8, view.cz + r - 8, touch ? 1024 : 2048)
+    }
+  }
   updateLabels()
   slowT += dt
   if (slowT > 1) { slowT = 0; updateCounts(); renderFlights(); if (selected) renderPlane() }
@@ -695,6 +759,7 @@ function frame() {
 // drop shadow) on top of the clouds, then the selected one on top of everything.
 function render() {
   const bg = scene.background
+  if (postRT) renderer.setRenderTarget(postRT)
   renderer.autoClear = true; renderer.shadowMap.autoUpdate = true
   camera.layers.set(0)
   renderer.render(scene, camera)
@@ -705,9 +770,10 @@ function render() {
     renderer.render(scene, camera)
   }
   scene.background = bg; camera.layers.set(0); camera.layers.enable(L_AIR); camera.layers.enable(L_SEL)
+  if (postRT) { renderer.setRenderTarget(null); renderer.autoClear = true; renderer.render(postScene, postCam) }
 }
 applyCamera()
 loadAirport(codeFromHash())
 frame()
-window.__tiny = { planes, get feed() { return feed }, view, get world() { return world }, toScreen, groundOf, renderer }
+window.__tiny = { planes, get feed() { return feed }, view, get world() { return world }, get imagery() { return imagery }, toScreen, groundOf, renderer }
 function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])) }

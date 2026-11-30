@@ -6,27 +6,42 @@ import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometr
 // marker values stand for the airline's tail colour and engine colour, filled in per aircraft
 // by the shader in fleet.js.
 
-const PAL = { body: '#f8f8f6', wings: '#c9cfd6', dark: '#27303b', gear: '#3b424b', spinner: '#e9ecef' }
+const PAL = { body: '#f8f8f6', wings: '#cfd4da', dark: '#27303b', gear: '#3b424b', skid: '#3b424b', spinner: '#e9ecef', tyre: '#22262b' }
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
 
+// Paint slots, read by the fleet shader: r >= 0 is a plain colour; r = -1 tail (g = height, b = chord
+// fraction, for tail art), -2 engines, -3/-4 fuselage with/without cabin windows (g = height around
+// the body, b = metres from the nose), -5/-6 the same without cockpit glass, -7 landing gear.
 function paint(g, slot) {
+  if (slot === 'tail' && !g.attributes.color) g = tailCoords(g)
+  const keep = slot === 'keep' || slot === 'tail'
   g = g.index ? g.toNonIndexed() : g
-  for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k)
+  for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal' && !(keep && k === 'color')) g.deleteAttribute(k)
   if (!g.attributes.normal) g.computeVertexNormals()
+  if (keep) return g
   const n = g.attributes.position.count, arr = new Float32Array(n * 3)
   let c
-  if (slot === 'tail') c = [-1, 0, 0]
-  else if (slot === 'eng') c = [-2, 0, 0]
+  if (slot === 'eng') c = [-2, 0, 0]
+  else if (slot === 'gear') c = [-7, 0, 0]
   else { const col = new THREE.Color(PAL[slot]); c = [col.r, col.g, col.b] }
   for (let i = 0; i < n; i++) arr.set(c, i * 3)
   g.setAttribute('color', new THREE.BufferAttribute(arr, 3))
+  return g
+}
+// height and chord fractions over a tail surface, in its own (untranslated) frame
+function tailCoords(g) {
+  g.computeBoundingBox()
+  const b = g.boundingBox, p = g.attributes.position, a = new Float32Array(p.count * 3)
+  const hy = Math.max(1e-3, b.max.y - b.min.y), hz = Math.max(1e-3, b.max.z - b.min.z)
+  for (let i = 0; i < p.count; i++) a.set([-1, (p.getY(i) - b.min.y) / hy, (p.getZ(i) - b.min.z) / hz], i * 3)
+  g.setAttribute('color', new THREE.BufferAttribute(a, 3))
   return g
 }
 const box = (w, h, d, x, y, z) => new THREE.BoxGeometry(w, h, d).translate(x, y, z)
 
 function fuselage(s, cy) {
   const R = s.D / 2, dd = s.dd || 1
-  const g = new THREE.CylinderGeometry(1, 1, 1, 12, 22)
+  const g = new THREE.CylinderGeometry(1, 1, 1, 22, 44)
   g.rotateX(Math.PI / 2) // axis along z, nose at -z
   // crowd the rings towards the nose and tail, where the shape changes
   const q = g.attributes.position
@@ -34,8 +49,11 @@ function fuselage(s, cy) {
   const tn = { blunt: 0.085, smooth: 0.1, pointed: 0.11, sharp: 0.15, round: 0.09, ga: 0.13 }[s.nose] ?? 0.1
   const tt = s.tailStart ?? (s.eng?.mount === 'rear' || s.eng?.mount === 'rear3' ? 0.7 : 0.74)
   const p = g.attributes.position
+  const col = new Float32Array(p.count * 3)
+  const mark = (s.windows === 'none' || s.nose === 'ga' ? -4 : -3) - (s.hump || s.nose === 'ga' ? 2 : 0)
   for (let i = 0; i < p.count; i++) {
     const x = p.getX(i), y = p.getY(i), t = p.getZ(i) + 0.5
+    col.set([mark - s.L / 1000, (y + 1) / 2, t * s.L], i * 3)
     let r = 1, up = 0
     if (t < tn) {
       const u = t / tn
@@ -55,6 +73,7 @@ function fuselage(s, cy) {
     p.setXYZ(i, x * r * R, cy + yy + up * R * dd, (t - 0.5) * s.L)
   }
   g.computeVertexNormals()
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3))
   return g
 }
 
@@ -104,7 +123,7 @@ function airplane(s) {
   const R = s.D / 2, dd = s.dd || 1
   const cy = R * dd + Math.max(0.6, s.D * 0.38) // fuselage centre above the ground
   const z0 = -s.L / 2
-  parts.push(paint(fuselage(s, cy), 'body'))
+  parts.push(paint(fuselage(s, cy), 'keep'))
 
   // wing
   const high = s.wing === 'high'
@@ -188,31 +207,29 @@ function airplane(s) {
   const noseLen = ({ blunt: 0.085, smooth: 0.1, pointed: 0.11, sharp: 0.15, round: 0.09, ga: 0.13 }[s.nose] ?? 0.1) * s.L
   if (s.nose === 'ga') {
     parts.push(paint(box(s.D * 0.85, s.D * 0.32, s.L * 0.16, 0, cy + R * 0.72, z0 + s.L * 0.28), 'dark'))
-  } else {
-    const w = s.mask ? R * 1.65 : R * 1.15, hgt = s.mask ? R * 0.38 : R * 0.2
-    const ws = box(w, hgt, noseLen * 0.42, 0, cy + R * dd * 0.5, z0 + noseLen * 0.82)
-    parts.push(paint(ws, 'dark'))
+  } else if (s.hump) {
+    // the 747 flies from the upper deck
+    parts.push(paint(box(R * 0.9, R * 0.16, noseLen * 0.4, 0, cy + R * (s.humpH ? 1.2 : 1.32), z0 + noseLen * 1.15).rotateX(0), 'dark'))
   }
-  if (s.windows !== 'none' && s.nose !== 'ga') {
-    const startZ = z0 + noseLen * 1.4, endZ = s.windows === 'short' ? z0 + s.L * 0.55 : z0 + s.L * 0.72
-    const len = endZ - startZ, wh = Math.max(0.1, R * 0.12)
-    for (const sgn of [-1, 1]) {
-      parts.push(paint(box(0.05, wh, len, sgn * R * 0.97, cy + R * dd * 0.28, (startZ + endZ) / 2), 'dark'))
-      if (dd > 1.1) parts.push(paint(box(0.05, wh, len * 0.95, sgn * R * 0.8, cy + R * dd * 0.72, (startZ + endZ) / 2), 'dark'))
-      if (s.hump && !s.humpH) parts.push(paint(box(0.05, wh, s.L * s.hump * 0.5, sgn * R * 0.62, cy + R * 1.32, z0 + s.L * s.hump * 0.48), 'dark'))
-      if (s.windows !== 'short') parts.push(paint(box(0.05, R * 0.32, s.L * 0.12, sgn * R * 0.99, cy, z0 + s.L * 0.22), 'tail'))
-    }
-  }
-
+  if (s.hump && !s.humpH && s.windows !== 'none') for (const sgn of [-1, 1]) parts.push(paint(box(0.05, Math.max(0.1, R * 0.1), s.L * s.hump * 0.45, sgn * R * 0.66, cy + R * 1.3, z0 + s.L * s.hump * 0.55), 'dark'))
   // main landing gear: two, four or six wheels a side
   if (s.gear) {
-    const len = { two: 1.2, four: 2.6, six: 4.3 }[s.gear], wdt = s.gear === 'two' ? 0.6 : 1.2
-    // legs reach from the ground up into the wing and the nose
-    // high-wing aircraft keep their gear in pods on the fuselage
+    // legs from the wing (or fuselage pods on high-wing aircraft) down to bogies of 2, 4 or 6 wheels
+    const axles = { two: 1, four: 2, six: 3 }[s.gear], wr = Math.max(0.3, Math.min(0.68, s.D * 0.11))
     const gy = high ? cy - R * 0.4 : wy, gx = high ? R * 0.95 : Math.max(R * 0.75, s.S * 0.085)
-    for (const sgn of [-1, 1]) parts.push(paint(box(wdt, gy, len, sgn * gx, gy / 2, wingLE + s.root * 0.72), 'gear'))
-    const ny = cy - R * 0.8
-    parts.push(paint(box(0.45, ny, 0.8, 0, ny / 2, z0 + s.L * 0.1), 'gear'))
+    const gz = wingLE + s.root * 0.72
+    const wheel = () => new THREE.CylinderGeometry(wr, wr, wr * 0.7, 12).rotateZ(Math.PI / 2)
+    for (const sgn of [-1, 1]) {
+      parts.push(paint(box(0.18, gy, 0.18, sgn * gx, gy / 2, gz), 'gear'))
+      for (let a = 0; a < axles; a++) for (const side of [-1, 1]) {
+        const az = gz + (a - (axles - 1) / 2) * wr * 2.3
+        parts.push(paint(wheel().translate(sgn * gx + side * wr * 0.6, wr, az), 'gear'))
+      }
+      if (axles > 1) parts.push(paint(box(0.12, 0.12, wr * 2.3 * (axles - 1) + 0.2, sgn * gx, wr, gz), 'gear'))
+    }
+    const ny = cy - R * 0.8, nz = z0 + s.L * 0.1
+    parts.push(paint(box(0.14, ny, 0.14, 0, ny / 2, nz), 'gear'))
+    for (const side of [-1, 1]) parts.push(paint(new THREE.CylinderGeometry(wr * 0.75, wr * 0.75, wr * 0.5, 10).rotateZ(Math.PI / 2).translate(side * wr * 0.4, wr * 0.75, nz), 'gear'))
   }
 
   const nav = [[-s.S / 2, wy + thick, tipZ, 0], [s.S / 2, wy + thick, tipZ, 1], [0, cy + R * 0.3, s.L / 2, 2], [0, cy + R * dd + (s.hump ? R * 0.5 : 0) + 0.2, 0, 3]]
@@ -231,7 +248,7 @@ function helicopter(s) {
   parts.push(paint(new THREE.SphereGeometry(R * 0.85, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2).rotateX(-Math.PI / 2).scale(1, 0.8, 1).translate(0, cy + R * 0.15, -s.L * 0.3), 'dark'))
   // main rotor blades and hub, tail rotor
   const hubY = cy + R * 1.25
-  parts.push(paint(new THREE.CylinderGeometry(R * 0.25, R * 0.3, R * 0.5, 8).translate(0, hubY - R * 0.2, -s.L * 0.12), 'gear'))
+  parts.push(paint(new THREE.CylinderGeometry(R * 0.25, R * 0.3, R * 0.5, 8).translate(0, hubY - R * 0.2, -s.L * 0.12), 'skid'))
   for (let k = 0; k < s.blades; k++) {
     const b = box(s.rotor / 2, 0.06, Math.max(0.25, s.rotor * 0.028), s.rotor / 4, 0, 0)
     b.rotateY((k / s.blades) * Math.PI * 2 + 0.4); b.translate(0, hubY, -s.L * 0.12)
@@ -239,7 +256,7 @@ function helicopter(s) {
   }
   const tr = s.rotor * 0.18
   for (let k = 0; k < 2; k++) parts.push(paint(box(0.05, tr, 0.12, 0, 0, 0).rotateX(k * Math.PI / 2).translate(R * 0.3, cy + R * 0.8, s.L * 0.47), 'dark'))
-  for (const sgn of [-1, 1]) parts.push(paint(box(0.08, 0.08, s.L * 0.32, sgn * R * 0.85, 0.08, -s.L * 0.12), 'gear'))
+  for (const sgn of [-1, 1]) parts.push(paint(box(0.08, 0.08, s.L * 0.32, sgn * R * 0.85, 0.08, -s.L * 0.12), 'skid'))
   const nav = [[-R, cy, -s.L * 0.1, 0], [R, cy, -s.L * 0.1, 1], [0, cy + R * 0.4, s.L * 0.5, 2], [0, cy + R * 1.05, 0, 3]]
   return { parts, nav, len: s.L, span: s.rotor }
 }
@@ -259,7 +276,9 @@ export function buildModel(t) {
   geo.scale(0.1, 0.1, 0.1)
   geo.computeBoundingSphere()
   // a closed, smooth-normal copy for the outline shell
-  const shellSrc = geo.clone(); shellSrc.deleteAttribute('normal'); shellSrc.deleteAttribute('color')
+  const solid = m.parts.filter((g) => g.attributes.color.getX(0) !== -7)
+  const shellSrc = mergeGeometries(solid.map((g) => { const c = new THREE.BufferGeometry(); c.setAttribute('position', g.attributes.position); return c }))
+  shellSrc.scale(0.1, 0.1, 0.1)
   const shell = mergeVertices(shellSrc, 1e-3); shell.computeVertexNormals()
   const out = { geo, shell, len: m.len / 10, span: m.span / 10, nav: m.nav.map(([x, y, z, k]) => [x / 10, y / 10, z / 10, k]) }
   cache.set(t.key, out)

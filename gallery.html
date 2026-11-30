@@ -33,6 +33,7 @@
     import { galleryTypes } from './js/types.js'
     import { Fleet, outlineWidth } from './js/fleet.js'
     import { buildModel } from './js/models.js'
+    import { airlineOf, paintOf } from './js/planes.js'
 
     // ?scale=true draws every model at its real size against the others; otherwise each fills its cell
     const q = new URLSearchParams(location.search), trueScale = q.get('scale') === 'true'
@@ -58,18 +59,18 @@
     const biggest = Math.max(...types.map((t) => { const m = buildModel(t); return Math.max(m.len, m.span) }))
     const wrap = document.getElementById('wrap')
     const m4 = new THREE.Matrix4(), q4 = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI * +(q.get('turn') || 0.82), 0)), none = new THREE.Matrix4().makeScale(0, 0, 0)
-    const palette = ['#1f3d7a', '#c8102e', '#00a1de', '#1e7b4b', '#5c0632', '#ff6600', '#4d148c', '#13448f', '#bd8b13', '#304cb2']
+    const carriers = ['BAW', 'AAL', 'IGO', 'AIC', 'VIR', 'UAL', 'DAL', 'SWA', 'EIN', 'UAE', 'QTR', 'DLH', 'KLM', 'AFR', 'EZY', 'RYR', 'FDX', 'UPS', 'AXB', 'AKJ', 'JBU', 'SEJ', 'ACA', 'SIA']
     fleet.begin()
     types.forEach((t, i) => {
       const m = buildModel(t), c = i % cols, r = Math.floor(i / cols)
       const s = trueScale ? cell * 0.92 / biggest : cell * 0.72 / Math.max(m.len, m.span)
       const centre = new THREE.Vector3().addScaledVector(right, (c + 0.5) * cell).addScaledVector(up, -(r + 0.42) * cell * (cellPx + 6) / cellPx)
       m4.compose(centre, q4, new THREE.Vector3(s, s, s))
-      const col = new THREE.Color(palette[i % palette.length])
-      fleet.add(t, m4, none, col, col, 0)
+      const al = airlineOf(carriers[i % carriers.length] + '1')
+      fleet.add(t, m4, none, paintOf(al, t.spec.vehicle), 0, true)
       const el = document.createElement('div'); el.className = 'n'
       el.style.left = `${(c + 0.5) * cellPx}px`; el.style.top = `${r * (cellPx + 6) + cellPx - 26}px`
-      el.innerHTML = `${t.name}<small>${t.code || 'by category'} · ${(m.len * 10).toFixed(1)} m long, ${(m.span * 10).toFixed(1)} m ${t.spec.heli ? 'rotor' : 'span'}</small>`
+      el.innerHTML = `${t.name}<small>${t.spec.vehicle || t.spec.heli ? '' : airlineOf(carriers[i % carriers.length] + '1').name + ' · '}${t.code || 'by category'} · ${(m.len * 10).toFixed(1)} m long, ${(m.span * 10).toFixed(1)} m ${t.spec.heli ? 'rotor' : 'span'}</small>`
       wrap.appendChild(el)
     })
     fleet.end()

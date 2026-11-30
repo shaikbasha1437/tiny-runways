@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { UNIT } from './geo.js'
 import { groundTextures } from './textures.js'
+import { roof } from './imagery.js'
 
 const HALF = 1100 // extent of drawn features, scene units (11 km)
 
@@ -68,7 +69,10 @@ function numberTexture(text) {
   return t
 }
 
-export function buildWorld(osm, airport) {
+export function buildWorld(osm, airport, opt = {}) {
+  const img = !!opt.imagery // real imagery underneath: draw only what the photo can't show
+  const layers = opt.layers || (img ? ['bld', 'marks'] : null)
+  const has = (k) => !layers || layers.includes(k)
   const T = groundTextures()
   const root = new THREE.Group()
   const mats = []
@@ -80,7 +84,7 @@ export function buildWorld(osm, airport) {
   const base = new THREE.PlaneGeometry(6000, 6000); base.rotateX(-Math.PI / 2)
   const uvb = base.getAttribute('uv'); const pb = base.getAttribute('position')
   for (let i = 0; i < uvb.count; i++) uvb.setXY(i, pb.getX(i), -pb.getZ(i))
-  add(base, L({ map: T.sand }))
+  if (!img) add(base, L({ map: T.sand }))
 
   const polys = (list, y) => {
     const out = []
@@ -91,17 +95,17 @@ export function buildWorld(osm, airport) {
     }
     return merge(out)
   }
-  add(polys(osm.urban, 0.02), L({ map: T.urban }))
-  add(polys(osm.aerodrome, 0.04), L({ map: T.grass }))
+  if (!img) add(polys(osm.urban, 0.02), L({ map: T.urban }))
+  if (!img) add(polys(osm.aerodrome, 0.04), L({ map: T.grass }))
   const woodsK = ['fore', 'wood', 'scru']
-  add(polys((osm.green || []).filter((f) => !woodsK.includes(f.k)), 0.06), L({ map: T.grass }))
-  add(polys((osm.green || []).filter((f) => woodsK.includes(f.k)), 0.07), L({ map: T.woods }))
-  add(polys(osm.water, 0.08), L({ map: T.water }))
-  add(polys(osm.apron, 0.12), L({ map: T.concrete }))
+  if (!img) add(polys((osm.green || []).filter((f) => !woodsK.includes(f.k)), 0.06), L({ map: T.grass }))
+  if (!img) add(polys((osm.green || []).filter((f) => woodsK.includes(f.k)), 0.07), L({ map: T.woods }))
+  if (!img) add(polys(osm.water, 0.08), L({ map: T.water }))
+  if (has('apron')) add(polys(osm.apron, 0.12), L({ map: T.concrete }))
 
   // Roads: grey asphalt with a pale edge
   const roadEdge = [], road = []
-  for (const f of osm.road || []) {
+  for (const f of img ? [] : osm.road || []) {
     const p = toLocal(f.pts); if (!clip(p)) continue
     const w = f.k === 'mo' || f.k === 'tr' ? 2.2 : 1.3
     roadEdge.push(ribbon(p, w + 0.5, 0.09)); road.push(ribbon(p, w, 0.1))
@@ -111,7 +115,8 @@ export function buildWorld(osm, airport) {
 
   // Taxiways: tan shoulders, asphalt, yellow centre line with a dark outline
   const twShoulder = [], tw = [], twOutline = [], twLine = [], twLights = []
-  for (const f of osm.taxiway || []) {
+  if (!has('tw')) for (const f of osm.taxiway || []) { const p = toLocal(f.pts); if (clip(p)) sampleLine(p, 5, (x, z) => twLights.push(x, 0.5, z)) }
+  for (const f of has('tw') ? osm.taxiway || [] : []) {
     const p = toLocal(f.pts); if (!clip(p)) continue
     const w = Math.max(1.5, f.w / UNIT)
     twShoulder.push(ribbon(p, w + 1.6, 0.14))
@@ -129,6 +134,12 @@ export function buildWorld(osm, airport) {
   const rwShoulder = [], rw = [], marks = [], edgeLights = [], endLights = [], runwayInfo = []
   for (const f of osm.runway || []) {
     const p = toLocal(f.pts); if (p.length < 2) continue
+    if (!has('rw')) {
+      const a = p[0], b = p[p.length - 1], len = Math.hypot(b[0] - a[0], b[1] - a[1]), w = Math.max(4.5, f.w / UNIT)
+      const u = [(b[0] - a[0]) / len, (b[1] - a[1]) / len], n = [-u[1], u[0]]
+      for (let s2 = 0; s2 <= len; s2 += 6) for (const sg of [1, -1]) edgeLights.push(a[0] + u[0] * s2 + n[0] * sg * (w / 2 + 0.5), 0.5, a[1] + u[1] * s2 + n[1] * sg * (w / 2 + 0.5))
+      runwayInfo.push({ ref: f.ref, a, b, bearing: ((Math.atan2(u[0], -u[1]) * 180) / Math.PI + 360) % 360, width: w }); continue
+    }
     const w = Math.max(4.5, f.w / UNIT)
     rwShoulder.push(ribbon(p, w + 1.6, 0.19))
     rw.push(ribbon(p, w, 0.2))
@@ -184,13 +195,17 @@ export function buildWorld(osm, airport) {
   const bGeos = []
   const r = rng(airport.code.charCodeAt(0) * 977)
   const roofs = { t: ['#eef0f1', '#e4e8eb', '#dfe5ea'], h: ['#c4ccd2', '#b9c3ca', '#ccd3d8'], b: ['#e6e1d8', '#d9d4cb', '#cfd2d4', '#ece6dc', '#c9c2b6', '#b8beC4'] }
-  for (const f of osm.building || []) {
+  for (const f of has('bld') ? osm.building || [] : []) {
     const p = toLocal(f.pts)
     if (p.length < 3 || !p.every(([x, z]) => Math.abs(x) < HALF && Math.abs(z) < HALF)) continue
     const shape = new THREE.Shape(p.map(([x, z]) => new THREE.Vector2(x, -z)))
     for (const h of f.holes || []) shape.holes.push(new THREE.Path(toLocal(h).map(([x, z]) => new THREE.Vector2(x, -z))))
     let g
-    try { g = new THREE.ExtrudeGeometry(shape, { depth: Math.max(0.5, Math.min(f.h, 40) / UNIT), bevelEnabled: false }) } catch { continue }
+    // OSM rarely tags heights; size untagged buildings by footprint
+    const m2 = polyArea(p) * UNIT * UNIT
+    let hgt = f.h
+    if (f.k === 'b' && (hgt === 7 || hgt === 12)) hgt = m2 > 25000 ? 15 : m2 > 8000 ? 11 : m2 > 2500 ? 8 : 6
+    try { g = new THREE.ExtrudeGeometry(shape, { depth: Math.max(0.5, Math.min(hgt, 40) / UNIT), bevelEnabled: false }) } catch { continue }
     g.rotateX(-Math.PI / 2)
     g = g.index ? g.toNonIndexed() : g
     g.computeVertexNormals()
@@ -204,12 +219,14 @@ export function buildWorld(osm, airport) {
     g.deleteAttribute('uv')
     bGeos.push(g)
   }
-  const bm = add(merge(bGeos), L({ vertexColors: true, side: THREE.FrontSide }))
+  const bm = add(merge(bGeos), img ? buildingMaterial(mats) : L({ vertexColors: true, side: THREE.FrontSide }))
   if (bm) bm.castShadow = true
+
+  if (img && has('marks') && opt.extra) apronDetail(opt.extra, osm, root, mats, clip)
 
   // Trees: round canopies seen from above
   const spots = []
-  for (const f of osm.green || []) {
+  for (const f of img ? [] : osm.green || []) {
     if (!['fore', 'wood', 'scru', 'park', 'golf'].includes(f.k)) continue
     const p = toLocal(f.pts); if (p.length < 3) continue
     const n = Math.min(90, Math.floor(polyArea(p) / 40))
@@ -268,4 +285,137 @@ export function glowTexture() {
   g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.2, 'rgba(255,255,255,.85)'); g.addColorStop(0.5, 'rgba(255,255,255,.18)'); g.addColorStop(1, 'rgba(255,255,255,0)')
   x.fillStyle = g; x.fillRect(0, 0, 64, 64)
   return (_glow = new THREE.CanvasTexture(c))
+}
+
+// Buildings over imagery: the roof is the photo of the real roof; walls get floors of glass.
+function buildingMaterial(mats) {
+  const m = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.FrontSide })
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uRoof = roof.map; sh.uniforms.uRoofBox = roof.box; sh.uniforms.uRoofOn = roof.on
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vW; varying vec3 vWN;')
+      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\n  vW = (modelMatrix * vec4(transformed, 1.0)).xyz; vWN = normalize(mat3(modelMatrix) * objectNormal);')
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform sampler2D uRoof; uniform vec4 uRoofBox; uniform float uRoofOn; varying vec3 vW; varying vec3 vWN;')
+      .replace('#include <shadowmap_pars_fragment>', '#include <shadowmap_pars_fragment>\n#include <shadowmask_pars_fragment>')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+  bool isRoof = vWN.y > 0.5;
+  if (!isRoof) {
+    float ym = vW.y * 10.0;
+    float fl = fract(ym / 4.2);
+    float glass = step(0.38, fl) * step(fl, 0.82) * step(1.2, ym);
+    float along = (abs(vWN.x) > abs(vWN.z) ? vW.z : vW.x) * 10.0;
+    float mull = step(0.9, fract(along / 1.6));
+    vec3 wall = mix(vec3(0.86, 0.85, 0.82), diffuseColor.rgb, 0.35);
+    vec3 gl = mix(vec3(0.33, 0.42, 0.5), vec3(0.55, 0.66, 0.74), clamp(vWN.z * 0.5 + 0.5, 0.0, 1.0));
+    diffuseColor.rgb = mix(wall, gl, glass * (1.0 - mull * 0.7));
+    diffuseColor.rgb *= 0.82 + 0.18 * smoothstep(0.0, 1.5, ym);
+  }`)
+      .replace('#include <opaque_fragment>', `
+  if (isRoof && uRoofOn > 0.5) {
+    vec2 ru = (vW.xz - uRoofBox.xy) / uRoofBox.zw;
+    if (ru.x > 0.0 && ru.x < 1.0 && ru.y > 0.0 && ru.y < 1.0) {
+      vec3 rc = texture2D(uRoof, vec2(ru.x, 1.0 - ru.y)).rgb;
+      outgoingLight = rc * mix(0.7, 1.04, getShadowMask());
+    }
+  }
+  #include <opaque_fragment>`)
+  }
+  m.customProgramCacheKey = () => 'building-imagery'
+  mats.push(m)
+  return m
+}
+
+// Apron detail over the repainted aprons: stand lead-in lines and stop bars, taxi lines, service-road
+// edge lines and jet bridges, all from OpenStreetMap.
+function apronDetail(extra, osm, root, mats, clip) {
+  const aprons = (osm.apron || []).map((f) => toLocal(f.pts)).map((p) => {
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity
+    for (const [x, z] of p) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z) }
+    return { p, x0, x1, z0, z1 }
+  })
+  const onApron = (x, z) => aprons.some((a) => x >= a.x0 && x <= a.x1 && z >= a.z0 && z <= a.z1 && inside(x, z, a.p))
+  const runs = (pts, test) => {
+    const out = []; let cur = []
+    for (let i = 1; i < pts.length; i++) {
+      const [x1, z1] = pts[i - 1], [x2, z2] = pts[i]
+      if (test((x1 + x2) / 2, (z1 + z2) / 2)) { if (!cur.length) cur.push(pts[i - 1]); cur.push(pts[i]) } else if (cur.length) { out.push(cur); cur = [] }
+    }
+    if (cur.length) out.push(cur)
+    return out
+  }
+  const yellow = [], dark = [], white = [], gse = []
+  const line = (p, w, y = 0.13) => { dark.push(ribbon(p, w + 0.1, y)); yellow.push(ribbon(p, w, y + 0.005)) }
+  // taxi lines that cross aprons (the photo's own lines were painted over with the apron)
+  for (const f of osm.taxiway || []) { const p = toLocal(f.pts); if (!clip(p)) continue; for (const r of runs(p, onApron)) line(r, 0.1) }
+  // stands: lead-in line with a stop bar at the nose end
+  const gates = (osm.gate || []).map((g) => [g.p[0] / UNIT, -g.p[1] / UNIT])
+  for (const raw of extra.stand || []) {
+    const p = toLocal(raw); if (p.length < 2 || !clip(p)) continue
+    line(p, 0.08)
+    const a = p[0], b = p[p.length - 1]
+    const near = (q) => Math.min(...gates.map((g) => Math.hypot(g[0] - q[0], g[1] - q[1])), 1e9)
+    const [end, prev] = near(a) < near(b) ? [a, p[1]] : [b, p[p.length - 2]]
+    const len = Math.hypot(end[0] - prev[0], end[1] - prev[1]) || 1
+    const u = [(end[0] - prev[0]) / len, (end[1] - prev[1]) / len]
+    white.push(bar(end, [-u[1], u[0]], 0.9, 0.1, 0.14))
+    gse.push([end, u])
+  }
+  // apron service roads: a pair of white edge lines
+  for (const raw of extra.service || []) {
+    const p = toLocal(raw); if (p.length < 2 || !clip(p)) continue
+    for (const r of runs(p, onApron)) for (const off of [-0.42, 0.42]) white.push(ribbon(offsetLine(r, off), 0.06, 0.135))
+  }
+  const L = (color, o = {}) => { const m = new THREE.MeshBasicMaterial({ color, ...o }); mats.push(m); return m }
+  const put = (list, mat) => { if (!list.length) return; const m = new THREE.Mesh(mergeGeometries(list, false), mat); m.renderOrder = 1; root.add(m) }
+  put(dark, L('#2a2620', { transparent: true, opacity: 0.45, depthWrite: false }))
+  put(yellow, L('#f1bd1c'))
+  put(white, L('#f4f4ef'))
+  // ground vehicles parked beside the stands: tugs, belt loaders, baggage carts, catering trucks
+  const r = rng(gse.length * 7919 + 17)
+  const kinds = [[0.28, 0.16, 0.5, '#f2f2ee'], [0.22, 0.14, 0.42, '#f2c230'], [0.2, 0.12, 0.7, '#d7dadf'], [0.3, 0.3, 0.75, '#f4f4f0'], [0.24, 0.15, 0.36, '#3c4a5c']]
+  const vehicles = []
+  for (const [end, u] of gse) {
+    const n = [-u[1], u[0]], count = 1 + Math.floor(r() * 3)
+    for (let k = 0; k < count; k++) {
+      const side = r() < 0.5 ? -1 : 1, back = 1.5 + r() * 4, off = 2.6 + r() * 1.4
+      const [w, h, l, col] = kinds[Math.floor(r() * kinds.length)]
+      vehicles.push({ x: end[0] - u[0] * back + n[0] * side * off, z: end[1] - u[1] * back + n[1] * side * off, a: Math.atan2(u[0], u[1]) + (r() < 0.5 ? 0 : Math.PI / 2), w, h, l, col })
+    }
+  }
+  if (vehicles.length) {
+    const g = new THREE.BoxGeometry(1, 1, 1); g.translate(0, 0.5, 0)
+    const inst = new THREE.InstancedMesh(g, new THREE.MeshLambertMaterial({ color: '#ffffff' }), vehicles.length)
+    mats.push(inst.material)
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), c = new THREE.Color()
+    vehicles.forEach((v, i) => {
+      m4.compose(new THREE.Vector3(v.x, 0.12, v.z), q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), v.a), new THREE.Vector3(v.w, v.h, v.l))
+      inst.setMatrixAt(i, m4); inst.setColorAt(i, c.set(v.col))
+    })
+    inst.castShadow = true; inst.receiveShadow = true
+    root.add(inst)
+  }
+  // jet bridges: raised walkways on a pillar, with a rotunda where they meet the aircraft
+  const parts = []
+  for (const raw of extra.bridge || []) {
+    const p = toLocal(raw); if (p.length < 2 || !clip(p)) continue
+    for (let i = 1; i < p.length; i++) {
+      const [x1, z1] = p[i - 1], [x2, z2] = p[i], len = Math.hypot(x2 - x1, z2 - z1); if (len < 0.05) continue
+      const g = new THREE.BoxGeometry(0.34, 0.32, len); g.rotateY(Math.atan2(x2 - x1, z2 - z1)); g.translate((x1 + x2) / 2, 0.52, (z1 + z2) / 2); parts.push(g)
+    }
+    const e = p[p.length - 1]
+    const leg = new THREE.BoxGeometry(0.12, 0.4, 0.12); leg.translate(e[0], 0.2, e[1]); parts.push(leg)
+    const cab = new THREE.BoxGeometry(0.42, 0.36, 0.42); cab.translate(e[0], 0.54, e[1]); parts.push(cab)
+  }
+  if (parts.length) {
+    const m = new THREE.Mesh(mergeGeometries(parts.map((g) => g.toNonIndexed()), false), new THREE.MeshLambertMaterial({ color: '#d6d8da' }))
+    mats.push(m.material); m.castShadow = true; m.receiveShadow = true; root.add(m)
+  }
+}
+function offsetLine(p, off) {
+  return p.map((q, i) => {
+    const a = p[Math.max(0, i - 1)], b = p[Math.min(p.length - 1, i + 1)]
+    const dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz) || 1
+    return [q[0] - (dz / l) * off, q[1] + (dx / l) * off]
+  })
 }
