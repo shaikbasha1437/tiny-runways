@@ -6,12 +6,14 @@ import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometr
 // marker values stand for the airline's tail colour and engine colour, filled in per aircraft
 // by the shader in fleet.js.
 
-const PAL = { body: '#f8f8f6', wings: '#cfd4da', dark: '#27303b', gear: '#3b424b', skid: '#3b424b', spinner: '#e9ecef', tyre: '#22262b' }
+const PAL = { body: '#f8f8f6', wings: '#cfd4da', pylon: '#b8bec6', dark: '#27303b', gear: '#3b424b', skid: '#3b424b', spinner: '#e9ecef', tyre: '#22262b' }
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
 
 // Paint slots, read by the fleet shader: r >= 0 is a plain colour; r = -1 tail (g = height, b = chord
-// fraction, for tail art), -2 engines, -3/-4 fuselage with/without cabin windows (g = height around
-// the body, b = metres from the nose), -5/-6 the same without cockpit glass, -7 landing gear.
+// fraction, for tail art), -2 engines (g = fraction along the nacelle), -3/-4 fuselage with/without
+// cabin windows (g = height around the body, b = metres from the nose), -5/-6 the same without cockpit
+// glass, -7 landing gear, -8/-9 wing top/underside and -10/-11 tailplane top/underside (g = fraction of
+// the half-span, b = fraction of the chord), -12 wing-to-body fairing.
 function paint(g, slot) {
   if (slot === 'tail' && !g.attributes.color) g = tailCoords(g)
   const keep = slot === 'keep' || slot === 'tail'
@@ -23,6 +25,7 @@ function paint(g, slot) {
   let c
   if (slot === 'eng') c = [-2, 0, 0]
   else if (slot === 'gear') c = [-7, 0, 0]
+  else if (slot === 'fair') c = [-12, 0, 0]
   else { const col = new THREE.Color(PAL[slot]); c = [col.r, col.g, col.b] }
   for (let i = 0; i < n; i++) arr.set(c, i * 3)
   g.setAttribute('color', new THREE.BufferAttribute(arr, 3))
@@ -77,18 +80,63 @@ function fuselage(s, cy) {
   return g
 }
 
-function wingGeom(S, root, tip, sweepOff, thick, raked) {
-  const h = S / 2, s = new THREE.Shape()
-  const right = raked
-    ? [[h * 0.86, root / 2 - sweepOff * 0.86], [h, root / 2 - sweepOff - tip * 0.35], [h, root / 2 - sweepOff - tip * 0.6], [h * 0.86, root / 2 - sweepOff * 0.86 - (tip + (root - tip) * 0.14)]]
-    : [[h, root / 2 - sweepOff], [h, root / 2 - sweepOff - tip]]
-  s.moveTo(0, root / 2)
-  for (const [x, y] of right) s.lineTo(x, y)
-  s.lineTo(0, -root / 2)
-  for (const [x, y] of [...right].reverse()) s.lineTo(-x, y)
-  s.closePath()
-  const g = new THREE.ExtrudeGeometry(s, { depth: thick, bevelEnabled: false })
-  g.rotateX(-Math.PI / 2) // shape y -> -z, extrusion -> +y
+/**
+ * A lifting surface (wing or tailplane), both halves, as a lofted airfoil. Root leading edge at the
+ * origin, chord along +z. Planform: straight or kinked trailing edge (the unswept inboard section of
+ * a jet wing), optional raked tips, dihedral. Vertex colours carry the paint marker plus span and
+ * chord fractions, which the fleet shader turns into flaps, ailerons, slats and panel lines.
+ */
+function lift(half, root, tip, sw, o = {}) {
+  const fk = o.kink ? 0.33 : -1, rk = o.raked ? 0.86 : 2
+  const teBase = (f) => fk > 0
+    ? (f < fk ? root + f * sw * 0.12 : THREE.MathUtils.lerp(root + fk * sw * 0.12, sw + tip, (f - fk) / (1 - fk)))
+    : f * sw + root + f * (tip - root)
+  const le = (f) => f * sw + (f > rk ? ((f - rk) / (1 - rk)) * tip * 0.35 : 0)
+  const te = (f) => (f > rk ? THREE.MathUtils.lerp(teBase(rk), sw + tip * 0.6, (f - rk) / (1 - rk)) : teBase(f))
+  const fs = new Set(); for (let i = 0; i <= 16; i++) fs.add(+(i / 16).toFixed(4))
+  if (fk > 0) fs.add(fk); if (o.raked) fs.add(rk)
+  const F = [...fs].sort((x, y) => x - y)
+  const NC = 12, C = []; for (let j = 0; j <= NC; j++) C.push((1 - Math.cos(Math.PI * j / NC)) / 2)
+  const yt = (c) => 5 * (0.2969 * Math.sqrt(c) - 0.126 * c - 0.3516 * c * c + 0.2843 * c ** 3 - 0.1036 * c ** 4)
+  const dih = Math.tan(((o.dihedral ?? 0) * Math.PI) / 180)
+  const pos = [], col = [], idx = []
+  const mk = o.marker ?? 8
+  const grid = (side, top) => {
+    const base = pos.length / 3
+    for (const f of F) {
+      const z0 = le(f), ch = Math.max(0.05, te(f) - z0)
+      const tc = THREE.MathUtils.lerp(o.tc0 ?? 0.12, o.tc1 ?? 0.09, f)
+      for (const c of C) {
+        const h = Math.max(o.minT ?? 0.03, ch * tc) * yt(c) * (top ? 1 : -0.7) + ch * 0.012 * Math.sin(Math.PI * c)
+        pos.push(side * f * half, h + f * half * dih, z0 + c * ch)
+        col.push(-(mk + (top ? 0 : 1)), f, c)
+      }
+    }
+    const W = C.length
+    // winding chosen so normals face up on the top surface and down underneath, on both halves
+    const flip = (side > 0) === top
+    for (let i = 0; i < F.length - 1; i++) for (let j = 0; j < W - 1; j++) {
+      const a = base + i * W + j, b = a + 1, c = a + W, d = c + 1
+      if (flip) idx.push(a, b, c, b, d, c); else idx.push(a, c, b, b, c, d)
+    }
+    return base
+  }
+  for (const side of [-1, 1]) {
+    const t = grid(side, true), u = grid(side, false)
+    // close the tip
+    const W = C.length, last = (F.length - 1) * W
+    for (let j = 0; j < W - 1; j++) {
+      const a = t + last + j, b = a + 1, c = u + last + j, d = c + 1
+      if (side < 0) idx.push(a, c, b, b, c, d); else idx.push(a, b, c, b, d, c)
+    }
+  }
+  const g = new THREE.BufferGeometry()
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
+  g.setIndex(idx)
+  g.computeVertexNormals()
+  // planform outline (right half, root to tip along the leading edge, back along the trailing edge)
+  g.userData.outline = [...F.map((f) => [f * half, le(f)]), ...[...F].reverse().map((f) => [f * half, te(f)])]
   return g
 }
 function finGeom(height, root, tip, sweepOff, thick) {
@@ -99,10 +147,17 @@ function finGeom(height, root, tip, sweepOff, thick) {
   g.rotateY(Math.PI / 2) // chord along z, leading edge forward (-z)
   return g
 }
+// Turbofan nacelle turned from a profile: rounded intake lip, full cowl, tapering fan exhaust and a
+// core nozzle. Colour g = fraction along the nacelle, so the shader can paint the lip and exhaust.
 function nacelle(r, len, flat = 1) {
-  const g = new THREE.CylinderGeometry(r * 0.78, r, len, 10)
-  g.rotateX(-Math.PI / 2) // wide end forward
+  const prof = [[0.8, 0], [0.9, 0.012], [0.97, 0.04], [1, 0.1], [1, 0.48], [0.95, 0.7], [0.84, 0.84], [0.66, 0.86], [0.62, 0.9], [0.48, 0.98], [0.3, 1.0]]
+  const g = new THREE.LatheGeometry(prof.map(([pr, pz]) => new THREE.Vector2(pr * r, (pz - 0.5) * len)), 22)
+  g.rotateX(Math.PI / 2) // lathe axis y -> z, intake forward (-z)
   g.scale(1, flat, 1)
+  const p = g.attributes.position, col = new Float32Array(p.count * 3)
+  for (let i = 0; i < p.count; i++) col.set([-2, p.getZ(i) / len + 0.5, 0], i * 3)
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3))
+  g.deleteAttribute('uv')
   return g
 }
 function intake(r, flat = 1) {
@@ -123,6 +178,7 @@ function airplane(s) {
   const R = s.D / 2, dd = s.dd || 1
   const cy = R * dd + Math.max(0.6, s.D * 0.38) // fuselage centre above the ground
   const z0 = -s.L / 2
+  const e0 = s.eng || {}
   parts.push(paint(fuselage(s, cy), 'keep'))
 
   // wing
@@ -132,9 +188,13 @@ function airplane(s) {
   const sweepOff = (s.S / 2) * Math.tan((s.sweep || 0) * Math.PI / 180)
   const tip = s.root * (s.tipR ?? 0.3)
   const wingLE = z0 + s.wingZ * s.L
-  parts.push(paint(wingGeom(s.S, s.root, tip, sweepOff, thick, s.wl === 'raked').translate(0, wy, wingLE + s.root / 2), 'wings'))
+  const jet = (s.sweep || 0) >= 20 && s.nose !== 'ga'
+  const dihedral = high ? 1.5 : s.nose === 'ga' ? 5 : 6
+  const wingG = lift(s.S / 2, s.root, tip, sweepOff, { kink: jet && e0.mount === 'wing', raked: s.wl === 'raked', dihedral, minT: 0.1 }).translate(0, wy, wingLE)
+  parts.push(paint(wingG, 'keep'))
+  const dy = (f) => f * (s.S / 2) * Math.tan(dihedral * Math.PI / 180) // dihedral rise at a span fraction
   const leAt = (f) => wingLE + f * sweepOff // leading edge z at a fraction of the half-span
-  const tipZ = wingLE + sweepOff + tip / 2
+  const tipZ = wingLE + sweepOff + (s.wl === 'raked' ? tip * 0.47 : tip / 2)
 
   // winglets
   const wlH = s.S * 0.065
@@ -143,7 +203,7 @@ function airplane(s) {
       const g = finGeom(h, tip * 0.9, tip * 0.35, tip * 0.55, 0.1)
       if (down) g.scale(1, -1, 1)
       g.rotateZ(-sgn * (s.wl === 'curved' ? 0.32 : 0.12) * (down ? -1 : 1))
-      g.translate(sgn * s.S / 2, wy + thick, tipZ)
+      g.translate(sgn * s.S / 2, wy + dy(1) + thick * 0.5, tipZ)
       parts.push(paint(g, 'tail'))
     }
   }
@@ -162,7 +222,8 @@ function airplane(s) {
   let hsY = cy + R * 0.15, hsZ = s.L / 2 - hsRoot * 0.75 - s.L * 0.02
   if (s.tail === 'T') { hsY = finY + finH - 0.05; hsZ = finZ - finRoot / 2 + finSweep + (finTip - hsRoot * 0.85) / 2 }
   if (s.tail === 'cross') { hsY = finY + finH * 0.4; hsZ = finZ - finRoot / 2 + finSweep * 0.4 + finRoot * 0.08 }
-  parts.push(paint(wingGeom(hsS, hsRoot, hsRoot * 0.4, hsSweep, Math.max(0.08, thick * 0.7), false).translate(0, hsY, hsZ + hsRoot / 2), 'wings'))
+  const stabG = lift(hsS / 2, hsRoot, hsRoot * 0.4, hsSweep, { marker: 10, dihedral: s.tail === 'T' ? -1 : 5, tc0: 0.1, tc1: 0.08, minT: 0.06 }).translate(0, hsY, hsZ - hsRoot / 2)
+  parts.push(paint(stabG, 'keep'))
 
   // engines
   const e = s.eng || {}
@@ -171,21 +232,22 @@ function airplane(s) {
       const x = sgn * f * s.S / 2, le = leAt(f)
       if (prop) {
         // turboprop nacelle through the wing, propeller in front
-        const ny = high ? wy - e.r * 0.3 : wy + e.r * 0.2
+        const ny = (high ? wy - e.r * 0.3 : wy + e.r * 0.2) + dy(f)
         const nz = le + e.len * 0.18
-        parts.push(paint(nacelle(e.r, e.len, 1).translate(x, ny, nz), 'eng'))
+        parts.push(paint(nacelle(e.r, e.len, 1).translate(x, ny, nz), 'keep'))
         propeller(e.prop, e.blades || 4, x, ny, nz - e.len / 2 - 0.12, parts)
       } else {
-        const ny = wy - e.r * 1.05, nz = le - e.len * 0.18
-        parts.push(paint(nacelle(e.r, e.len, e.flat || 1).translate(x, ny, nz), 'eng'))
-        parts.push(paint(intake(e.r, e.flat || 1).translate(x, ny, nz - e.len / 2 - 0.02), 'dark'))
-        parts.push(paint(box(0.25 * e.r, e.r * 0.9, e.len * 0.55, x, wy - e.r * 0.35, nz + e.len * 0.15), 'wings'))
+        const ny = wy + dy(f) - e.r * 1.05, nz = le - e.len * 0.22
+        parts.push(paint(nacelle(e.r, e.len, e.flat || 1).translate(x, ny, nz), 'keep'))
+        parts.push(paint(intake(e.r * 1.05, e.flat || 1).translate(x, ny, nz - e.len / 2 + 0.04), 'dark'))
+        // pylon: a slim fairing from the top of the cowl back under the wing
+        parts.push(paint(box(0.22 * e.r, e.r * 0.8, e.len * 0.75, x, wy + dy(f) - e.r * 0.3, nz + e.len * 0.2), 'pylon'))
       }
     }
   }
   const podOnTail = (x, y, z) => {
-    parts.push(paint(nacelle(e.r, e.len, 1).translate(x, y, z), 'eng'))
-    parts.push(paint(intake(e.r).translate(x, y, z - e.len / 2 - 0.02), 'dark'))
+    parts.push(paint(nacelle(e.r, e.len, 1).translate(x, y, z), 'keep'))
+    parts.push(paint(intake(e.r * 1.05).translate(x, y, z - e.len / 2 + 0.04), 'dark'))
   }
   if (e.mount === 'wing') for (const f of e.at) podOnWing(f, false)
   if (e.mount === 'prop') for (const f of e.at) podOnWing(f, true)
@@ -197,7 +259,7 @@ function airplane(s) {
     const z = s.L / 2 - s.L * 0.2 - e.len / 2, x = R + e.r * 1.3, y = cy + R * 0.25
     for (const sgn of [-1, 1]) {
       podOnTail(sgn * x, y, z)
-      parts.push(paint(box(e.r * 1.4, e.r * 0.35, e.len * 0.5, sgn * (R + e.r * 0.4), y, z + e.len * 0.1), 'wings'))
+      parts.push(paint(box(e.r * 1.4, e.r * 0.35, e.len * 0.5, sgn * (R + e.r * 0.4), y, z + e.len * 0.1), 'pylon'))
     }
     if (e.mount === 'rear3') podOnTail(0, cy + R * 0.95, z + e.len * 0.15)
   }
@@ -232,8 +294,28 @@ function airplane(s) {
     for (const side of [-1, 1]) parts.push(paint(new THREE.CylinderGeometry(wr * 0.75, wr * 0.75, wr * 0.5, 10).rotateZ(Math.PI / 2).translate(side * wr * 0.4, wr * 0.75, nz), 'gear'))
   }
 
-  const nav = [[-s.S / 2, wy + thick, tipZ, 0], [s.S / 2, wy + thick, tipZ, 1], [0, cy + R * 0.3, s.L / 2, 2], [0, cy + R * dd + (s.hump ? R * 0.5 : 0) + 0.2, 0, 3]]
-  return { parts, nav, len: s.L, span: s.S }
+  // flap-track fairings: the canoe-shaped pods under a jet wing that poke out behind the trailing edge
+  if (jet && e0.mount !== 'rear' && e0.mount !== 'rear3') {
+    const half = s.S / 2, te0 = (f) => wingLE + f * sweepOff + s.root + f * (tip - s.root)
+    for (const f of [0.18, 0.45, 0.62, 0.76]) for (const sgn of [-1, 1]) {
+      const chord = s.root + f * (tip - s.root), lenC = chord * 0.55
+      const g = new THREE.SphereGeometry(1, 10, 6).scale(Math.max(0.12, chord * 0.035), Math.max(0.15, chord * 0.05), lenC / 2)
+      parts.push(paint(g.translate(sgn * f * half, wy + dy(f) - chord * 0.02, Math.max(te0(f), wingLE + f * sweepOff + chord) - lenC * 0.28), 'pylon'))
+    }
+  }
+  // wing-to-body fairing: the belly bulge where the wing passes under the fuselage
+  if (!high && s.nose !== 'ga') {
+    const fl = s.root * 1.5
+    parts.push(paint(new THREE.SphereGeometry(1, 20, 12).scale(R * 1.06, R * 0.62, fl / 2).translate(0, cy - R * 0.42, wingLE + s.root * 0.5), 'fair'))
+  }
+  // planform for the soft contact shadow: fuselage, wing and tailplane seen from above
+  const plan = {
+    body: [z0, -z0, R],
+    wing: wingG.userData.outline.map(([x, z]) => [x, z + wingLE]),
+    stab: stabG.userData.outline.map(([x, z]) => [x, z + hsZ - hsRoot / 2]),
+  }
+  const nav = [[-s.S / 2, wy + dy(1) + thick, tipZ, 0], [s.S / 2, wy + dy(1) + thick, tipZ, 1], [0, cy + R * 0.3, s.L / 2, 2], [0, cy + R * dd + (s.hump ? R * 0.5 : 0) + 0.2, 0, 3]]
+  return { parts, nav, len: s.L, span: s.S, plan }
 }
 
 function helicopter(s) {
@@ -280,7 +362,7 @@ export function buildModel(t) {
   const shellSrc = mergeGeometries(solid.map((g) => { const c = new THREE.BufferGeometry(); c.setAttribute('position', g.attributes.position); return c }))
   shellSrc.scale(0.1, 0.1, 0.1)
   const shell = mergeVertices(shellSrc, 1e-3); shell.computeVertexNormals()
-  const out = { geo, shell, len: m.len / 10, span: m.span / 10, nav: m.nav.map(([x, y, z, k]) => [x / 10, y / 10, z / 10, k]) }
+  const out = { geo, shell, len: m.len / 10, span: m.span / 10, nav: m.nav.map(([x, y, z, k]) => [x / 10, y / 10, z / 10, k]), plan: m.plan || null }
   cache.set(t.key, out)
   return out
 }

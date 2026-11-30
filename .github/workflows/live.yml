@@ -3,11 +3,12 @@ name: Live traffic window
 # Keeps a rolling ten-minute window of ADS-B positions on the live-data branch. The page reads it
 # from raw.githubusercontent.com (which allows cross-origin reads and caches for up to five
 # minutes), so the planes run a few minutes behind real time without redeploying the site.
-# Each run polls for about nine minutes, then ends; the schedule starts the next one. GitHub can
-# start scheduled runs late or skip them when busy, and the page shows the real age of the data.
+# Each run polls for about 29 minutes, then ends; the schedule starts the next one every half hour.
+# GitHub fires frequent schedules unreliably (a */5 schedule here ran twice in a day), so runs are
+# few and long rather than many and short. If a run is skipped the page shows the real age of the data.
 on:
   schedule:
-    - cron: '3,13,23,33,43,53 * * * *'
+    - cron: '7,37 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -20,7 +21,7 @@ concurrency:
 jobs:
   capture:
     runs-on: ubuntu-latest
-    timeout-minutes: 14
+    timeout-minutes: 36
     steps:
       - uses: actions/checkout@v4
       - name: Pick up the previous window
@@ -32,7 +33,7 @@ jobs:
           fi
       - name: Poll and publish
         env:
-          DURATION: '540'
+          DURATION: '1740'
           INTERVAL: '20'
           WINDOW: '600'
           PUBLISH: '60'

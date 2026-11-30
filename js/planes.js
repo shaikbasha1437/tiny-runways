@@ -96,11 +96,12 @@ function hashColor(s) {
   return new THREE.Color().setHSL((h % 360) / 360, 0.5, 0.45).getStyle()
 }
 
-/** Paint for one aircraft: colours plus [unused, belly line, tail art, flags] for the fleet shader. */
+/** Paint for one aircraft: colours plus [body art, belly line, tail art, cheatline] and titles for the fleet shader. */
 export function paintOf(al, vehicle = false) {
   const r = al.livery
   const c = (s) => new THREE.Color(s)
   if (vehicle) return { body: c('#f2c230'), belly: c('#f2c230'), tail: c('#f2c230'), acc: c('#2b2b2b'), eng: c('#2b2b2b'), v: [0, 0, 0, 0] }
-  if (r) return { body: c(r[1]), belly: c(r[2]), tail: c(r[4]), acc: c(r[5]), eng: c(r[8]), v: [0, r[3], r[6], r[7]] }
+  // body art: the tail colour sweeps over the rear fuselage for diagonal-sweep tails, an accent swoosh for striped ones
+  if (r) return { body: c(r[1]), belly: c(r[2]), tail: c(r[4]), acc: c(r[5]), eng: c(r[8]), v: [r[6] === 1 ? 1 : r[6] === 3 ? 2 : 0, r[3], r[6], r[7]], titles: true }
   return { body: c('#ffffff'), belly: c('#ffffff'), tail: c(al.tail), acc: c(al.accent), eng: c('#c8cdd3'), v: [0, 0, 0, 0] }
 }

@@ -497,7 +497,7 @@ function updatePlanes(dt) {
   fleetAir.begin(); fleetSel.begin()
   for (const [hex, e] of planes) {
     e.obj.updateMatrixWorld(true)
-    ;(hex === selected ? fleetSel : fleetAir).add(e.type, e.obj.userData.inner.matrixWorld, e.dropM, e.paint, e.nav, e.data.phase === 'gnd' || (e.disp.y < 2.5 && (e.data.rate ?? 0) < 400))
+    ;(hex === selected ? fleetSel : fleetAir).add(e.type, e.obj.userData.inner.matrixWorld, e.dropM, e.paint, e.nav, e.data.phase === 'gnd' || (e.disp.y < 2.5 && (e.data.rate ?? 0) < 400), e.contactM)
   }
   fleetAir.end(); fleetSel.end()
 }
@@ -527,6 +527,11 @@ function placePlane(e, hex) {
   dropQ.setFromAxisAngle(UP, o.rotation.y)
   dropS.set(s2, 0.002, s2)
   e.dropM = (e.dropM || new THREE.Matrix4()).compose(dropP, dropQ, dropS)
+  // soft contact shadow right under aircraft on (or just above) the ground
+  if (D.y < 0.8) {
+    dropP.set(D.x, 0.21, D.z); dropS.set(s2, 1, s2)
+    e.contactM = (e.contactM || new THREE.Matrix4()).compose(dropP, dropQ, dropS)
+  } else e.contactM = null
 }
 // screen position of a world point
 const v3 = new THREE.Vector3()
@@ -791,5 +796,5 @@ function render() {
 applyCamera()
 loadAirport(codeFromHash())
 frame()
-window.__tiny = { planes, get feed() { return feed }, view, get world() { return world }, get imagery() { return imagery }, toScreen, groundOf, renderer }
+window.__tiny = { planes, get feed() { return feed }, view, scene, fleetAir, get world() { return world }, get imagery() { return imagery }, toScreen, groundOf, renderer }
 function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])) }
