@@ -113,6 +113,8 @@ const T = {
   C130: ['atr', { L: 29.8, S: 40.4, D: 4.3, root: 4.2, eng: { n: 4, r: 0.6, len: 4.5, at: [0.3, 0.62], prop: 4.1, blades: 4 }, tail: 'conv', fin: 6.5, hs: 0.36, windows: 'none' }, 'Lockheed C-130 Hercules'],
   C30J: ['atr', { L: 29.8, S: 40.4, D: 4.3, root: 4.2, eng: { n: 4, r: 0.6, len: 4.5, at: [0.3, 0.62], prop: 4.1, blades: 6 }, tail: 'conv', fin: 6.5, hs: 0.36, windows: 'none' }, 'Lockheed C-130J Super Hercules'],
   A400: ['atr', { L: 45.1, S: 42.4, D: 5.6, sweep: 15, root: 5.5, eng: { n: 4, r: 0.75, len: 5, at: [0.28, 0.6], prop: 5.3, blades: 8 }, fin: 8.5, hs: 0.38, windows: 'none' }, 'Airbus A400M'],
+  S22T: ['gaLow', { L: 7.9, S: 11.7 }, 'Cirrus SR22T'], DV20: ['gaLow', { L: 7.3, S: 10.9, tail: 'T' }, 'Diamond DV20'], PA46: ['gaLow', { L: 8.8, S: 13.1, D: 1.3 }, 'Piper Malibu'],
+  PA44: ['gaTwin', { L: 8.4, S: 11.8, D: 1.3, eng: { r: 0.35, len: 2, prop: 1.9, blades: 2 } }, 'Piper Seminole'], BE40: ['biz', { L: 14.8, S: 13.3, D: 1.9 }, 'Beechjet 400'],
   B429: ['heli', { L: 13.1, rotor: 11, D: 1.6 }, 'Bell 429'], H160: ['heli', { L: 13.7, rotor: 13.4, D: 1.8, blades: 5 }, 'Airbus H160'],
 }
 
