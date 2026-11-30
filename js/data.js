@@ -97,11 +97,22 @@ export class Feed {
   }
 
   // Newest of the rolling window on the live-data branch and the capture published with the site.
+  // The branch URL sits behind a five-minute CDN cache, so look up the branch's current commit first
+  // (60 unauthenticated API calls an hour per visitor; polled every 75 s) and read the files at that
+  // commit, which are never stale. If the API says no (rate limit), fall back to the cached branch URL.
   async fetchCapture() {
     const code = this.airport.code, v = Math.floor(Date.now() / 60000)
-    const urls = [CONFIG.LIVE_DATA_URL && `${CONFIG.LIVE_DATA_URL}${code}.json`, `data/live/${code}.json?v=${v}`].filter(Boolean)
+    const urls = [`data/live/${code}.json?v=${v}`]
+    let fresh = false
+    if (CONFIG.LIVE_DATA_URL) {
+      const sha = await liveSha()
+      fresh = !!sha
+      urls.unshift(sha ? CONFIG.LIVE_DATA_URL.replace(/\/live-data\/$/, `/${sha}/`) + `${code}.json` : `${CONFIG.LIVE_DATA_URL}${code}.json`)
+    }
     const docs = (await Promise.allSettled(urls.map((u) => getJSON(u, 25000)))).map((r) => r.value).filter((d) => d?.frames?.length)
-    return docs.sort((a, b) => b.captured_at - a.captured_at)[0] || null
+    const doc = docs.sort((a, b) => b.captured_at - a.captured_at)[0] || null
+    if (doc) doc._buffer = fresh ? 180 : 330
+    return doc
   }
 
   async loadReplay() {
@@ -115,9 +126,9 @@ export class Feed {
         const d2 = await this.fetchCapture()
         if (d2 && d2.captured_at > this.replay.capturedAt) this.useReplay(d2)
       } catch { /* keep the old one */ }
-      this.timer = setTimeout(poll, 60000)
+      this.timer = setTimeout(poll, 75000)
     }
-    this.timer = setTimeout(poll, 60000)
+    this.timer = setTimeout(poll, 75000)
     return true
   }
 
@@ -130,12 +141,14 @@ export class Feed {
     const t0 = doc.frames[0].t, t1 = doc.frames.at(-1).t, now = Date.now() / 1000
     // A recent window plays back continuously at a fixed delay behind real time ("near live").
     // An old capture, or one that has run out, loops instead and is labelled as a recording.
-    let delay = null
+    let delay = null, target = null
     if (now - t1 < 900 && t1 - t0 > 90) {
+      // play far enough behind the newest frame that the next window arrives before this one runs out
+      target = now - t1 + Math.min(t1 - t0 - 15, doc._buffer || 330)
       const old = this.replay?.delay
-      delay = old != null && now - old >= t0 && now - old <= t1 ? old : now - t1 + Math.min(t1 - t0 - 15, 330)
+      delay = old != null && now - old >= t0 && now - old <= t1 ? old : target
     }
-    this.replay = { byHex, t0, t1, span: Math.max(10, t1 - t0 + 10), wallStart: performance.now() / 1000, capturedAt: doc.captured_at, sources: doc.sources, delay }
+    this.replay = { byHex, t0, t1, span: Math.max(10, t1 - t0 + 10), wallStart: performance.now() / 1000, capturedAt: doc.captured_at, sources: doc.sources, delay, target: target != null ? target - now : null, last: now }
     this.setMode('replay', { capturedAt: doc.captured_at, sources: doc.sources, frames: doc.frames.length, span: t1 - t0, delay })
   }
 
@@ -163,6 +176,13 @@ export class Feed {
         R.delay = null; R.wallStart = performance.now() / 1000
         this.setMode('replay', { ...this.status, delay: null })
       }
+      // further behind than needed (stale data at first load): play 10% fast until caught up
+      if (R.delay != null && R.target != null) {
+        const want = R.target + now, dt = Math.min(1, now - R.last)
+        if (R.delay > want + 2) R.delay = Math.max(want, R.delay - dt * 0.1)
+        R.last = now
+        if (Math.abs(R.delay - (this.status.delay ?? 0)) > 30) this.setMode('replay', { ...this.status, delay: R.delay })
+      }
       const tau = R.delay != null ? now - R.delay : R.t0 + ((performance.now() / 1000 - R.wallStart) % R.span)
       for (const list of R.byHex.values()) {
         if (tau < list[0].t - 1 || tau > list.at(-1).t + 10) continue
@@ -184,6 +204,18 @@ export class Feed {
     }
     return out
   }
+}
+
+let shaCache = { t: 0, sha: null }
+async function liveSha() {
+  if (Date.now() - shaCache.t < 60000) return shaCache.sha
+  shaCache.t = Date.now()
+  try {
+    const repo = CONFIG.LIVE_DATA_URL.match(/githubusercontent\.com\/([^/]+\/[^/]+)\//)?.[1]
+    const r = await fetch(`https://api.github.com/repos/${repo}/commits/live-data`, { headers: { Accept: 'application/vnd.github.sha' }, cache: 'no-store' })
+    shaCache.sha = r.ok ? (await r.text()).trim().slice(0, 40) : null
+  } catch { shaCache.sha = null }
+  return shaCache.sha
 }
 
 function extrapolate(s, dt) {
