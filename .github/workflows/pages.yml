@@ -39,5 +39,7 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: .
+      # the artifact list can lag a few seconds behind the upload; deploy-pages fails if it looks too early
+      - run: sleep 20
       - id: deployment
         uses: actions/deploy-pages@v4
