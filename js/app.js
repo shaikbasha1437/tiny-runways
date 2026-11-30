@@ -4,7 +4,9 @@ import { makeProjector, distNm, bearing, UNIT } from './geo.js'
 import { sunPosition } from './sun.js'
 import { buildWorld } from './world.js'
 import { cloudTexture } from './textures.js'
-import { makePlane, airlineOf, classify, renderThumb, outlineWidth } from './planes.js'
+import { airlineOf } from './planes.js'
+import { resolveType } from './types.js'
+import { Fleet, renderThumb, outlineWidth } from './fleet.js'
 import { Feed } from './data.js'
 
 const $ = (id) => document.getElementById(id)
@@ -143,7 +145,11 @@ addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); se
 let airport, proj, world, feed, center = [0, 0]
 const planes = new Map()
 let selected = null, following = false, nightF = 0, weather = null, metar = null
-const planeLayer = new THREE.Group(); scene.add(planeLayer)
+// every aircraft is drawn through two instanced fleets: one over the clouds, one for the selected aircraft on top
+const fleetAir = new Fleet(scene, 1), fleetSel = new Fleet(scene, 2)
+const dropM = new THREE.Matrix4(), dropQ = new THREE.Quaternion(), dropP = new THREE.Vector3(), dropS = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0)
+// models are true to scale against each other; all are drawn 1.5x so they read on the map like the original
+const MODEL_SCALE = 1.5
 const routeCache = new Map()
 
 // ---------- airport picker ----------
@@ -341,7 +347,7 @@ function updateSky() {
 setInterval(updateSky, 15000)
 
 // ---------- aircraft ----------
-function removePlane(p) { planeLayer.remove(p.obj); p.label?.remove() }
+function removePlane(p) { p.label?.remove() }
 function phaseOf(p) {
   if (p.alt === -1) return 'gnd'
   if (p.alt == null) return 'cru'
@@ -359,11 +365,6 @@ function phaseOf(p) {
 }
 let currentList = [], zoomBoost = 1
 const L_AIR = 1, L_SEL = 2
-function setLayer(e, layer) {
-  if (e.layer === layer) return
-  e.layer = layer
-  e.obj.traverse((o) => o.layers.set(layer))
-}
 const shadowDir = new THREE.Vector2(0.4, 0.6)
 let shadowLen = 0.8 // ground distance of a shadow per unit of height
 // Heights are squeezed so climbing and descending aircraft read clearly without flying off the screen.
@@ -386,14 +387,26 @@ function updatePlanes(dt) {
     const y = visAlt(agl)
     if (!e) {
       const al = airlineOf(p.flight)
-      const kind = classify(p.type, p.cat)
-      const obj = makePlane(kind, al)
-      planeLayer.add(obj)
-      e = { obj, kind, disp: { x, y, z, h: p.track ?? 0 }, airline: al, turn: 0, pop: 0 }
-      setLayer(e, L_AIR)
+      const type = resolveType(p.type, p.cat, p.flight)
+      // a stand-in object that carries the transform; the fleets draw the actual model
+      const obj = new THREE.Object3D(), inner = new THREE.Object3D()
+      obj.add(inner)
+      e = { obj, type, disp: { x, y, z, h: p.track ?? 0 }, airline: al, tailCol: new THREE.Color(al.tail), engCol: new THREE.Color(al.accent), turn: 0, pop: 0, nav: 0 }
+      sizeProxy(e)
       planes.set(p.hex, e)
     }
     e.data = p; e.dying = 0
+    // callsigns and type codes often arrive a few messages after the first position
+    const sig = `${p.flight}|${p.type}|${p.cat}`
+    if (e.sig !== sig) {
+      if (e.sig !== undefined) {
+        e.airline = airlineOf(p.flight); e.tailCol.set(e.airline.tail); e.engCol.set(e.airline.accent)
+        const type = resolveType(p.type, p.cat, p.flight)
+        if (type.key !== e.type.key) { e.type = type; sizeProxy(e) }
+        if (selected === p.hex) thumbFor = null
+      }
+      e.sig = sig
+    }
     const k = 1 - Math.exp(-dt * 4), D = e.disp
     // a big gap between where the plane is drawn and where it should be means a fresh track or the
     // replay starting over: pop it in at its new place instead of sliding it across the map
@@ -407,9 +420,7 @@ function updatePlanes(dt) {
     }
     e.pop = Math.min(1, e.pop + dt / 0.35)
     placePlane(e, p.hex)
-    const nav = e.obj.userData.nav
-    nav.visible = nightF > 0.35
-    if (nav.visible && nav.userData.beacon) nav.userData.beacon.visible = (performance.now() + p.hex.charCodeAt(1) * 97) % 1200 < 140
+    e.nav = nightF > 0.35 ? ((performance.now() + p.hex.charCodeAt(1) * 97) % 1200 < 140 ? 2 : 1) : 0
   }
   for (const [hex, e] of planes) {
     if (seen.has(hex)) continue
@@ -421,6 +432,19 @@ function updatePlanes(dt) {
     placePlane(e, hex)
   }
   currentList = list.filter((p) => p.lat != null)
+  fleetAir.begin(); fleetSel.begin()
+  for (const [hex, e] of planes) {
+    e.obj.updateMatrixWorld(true)
+    ;(hex === selected ? fleetSel : fleetAir).add(e.type, e.obj.userData.inner.matrixWorld, e.dropM, e.tailCol, e.engCol, e.nav)
+  }
+  fleetAir.end(); fleetSel.end()
+}
+function sizeProxy(e) {
+  const t = e.type.spec, inner = e.obj.children[0]
+  const sc = t.vehicle ? 1.2 : MODEL_SCALE
+  inner.scale.setScalar(sc)
+  const span = (t.heli ? t.rotor : t.vehicle ? t.D : t.S) / 10
+  e.obj.userData = { inner, length: (t.L / 10) * sc, span: span * sc }
 }
 function placePlane(e, hex) {
   const D = e.disp, o = e.obj
@@ -433,13 +457,14 @@ function placePlane(e, hex) {
   const air = e.data.phase !== 'gnd'
   o.userData.inner.rotation.z = air ? THREE.MathUtils.clamp(-e.turn * 0.12, -0.45, 0.45) : 0
   o.userData.inner.rotation.x = air ? THREE.MathUtils.clamp((e.data.rate ?? 0) / 12000, -0.06, 0.12) : 0
-  setLayer(e, hex === selected ? L_SEL : L_AIR)
-  // shadow on the ground (or the clouds) straight down-sun from the aircraft
-  const drop = o.userData.drop
+  // shadow on the ground (or the clouds) straight down-sun from the aircraft;
   // true shadow length on the ground, but squeezed for high aircraft so the shadow stays near its plane
   const reach = (0.9 * sc + 14 * (1 - Math.exp(-D.y / 18))) * shadowLen
-  const wx = shadowDir.x * reach, wz = shadowDir.y * reach, th = o.rotation.y
-  drop.position.set((wx * Math.cos(th) - wz * Math.sin(th)) / sc, (0.2 - D.y) / sc, (wx * Math.sin(th) + wz * Math.cos(th)) / sc)
+  const s2 = sc * o.userData.inner.scale.x
+  dropP.set(D.x + shadowDir.x * reach, 0.2, D.z + shadowDir.y * reach)
+  dropQ.setFromAxisAngle(UP, o.rotation.y)
+  dropS.set(s2, 0.002, s2)
+  e.dropM = (e.dropM || new THREE.Matrix4()).compose(dropP, dropQ, dropS)
 }
 // screen position of a world point
 const v3 = new THREE.Vector3()
@@ -477,7 +502,8 @@ function updateLabels() {
   for (const [pri, , hex, e] of cand) {
     const [sx, sy] = screenOf(e.obj)
     const p = e.data
-    const txt = p.flight || p.reg || p.hex.toUpperCase()
+    const id = p.flight || p.reg || p.hex.toUpperCase()
+    const txt = pri <= 1 ? `${id} · ${e.type.name}` : id
     const half = Math.max(3, (e.obj.userData.length * e.obj.scale.x) / view.s / 2) + 2
     const w = txt.length * 6.4 + (pri === 0 ? 12 : 4), h = pri === 0 ? 17 : 13
     const ly = sy - half - h - 2
@@ -510,7 +536,7 @@ function renderFlights(force) {
   const rows = [...currentList].sort((a, b) => order[a.phase] - order[b.phase] || a.dist - b.dist).slice(0, 120)
   const html = rows.map((p) => {
     const info = routeCache.get(p.hex)
-    const sub = [p.type, p.reg, info?.short].filter(Boolean).join(' · ')
+    const sub = [planes.get(p.hex)?.type.name || p.type, p.reg, info?.short].filter(Boolean).join(' · ')
     return `<li data-hex="${p.hex}"><b>${esc(p.flight || p.reg || p.hex.toUpperCase())}</b><span class="st">${esc(statusLine(p))}</span>${sub ? `<span class="sub">${esc(sub)}</span>` : ''}</li>`
   }).join('') || '<li class="muted">No aircraft right now.</li>'
   const ul = $('flights')
@@ -559,7 +585,7 @@ function renderPlane() {
   const p = e.data, info = routeCache.get(p.hex) || {}
   const al = airlineOf(p.flight), num = /^[A-Z]{3}\d/.test(p.flight || '') && al.name ? p.flight.slice(3) : null
   $('plane-title').textContent = num ? `${al.name} ${num}` : p.flight || p.reg || p.hex.toUpperCase()
-  if (thumbFor !== selected) { thumbFor = selected; try { renderThumb($('plane-thumb'), e.kind, e.airline) } catch (err) { console.warn(err) } }
+  if (thumbFor !== selected) { thumbFor = selected; try { renderThumb($('plane-thumb'), e.type, e.tailCol, e.engCol) } catch (err) { console.warn(err) } }
   if (info.from) {
     $('route').hidden = false
     $('r-from').textContent = info.from; $('r-from-name').textContent = info.fromName || ''
@@ -568,7 +594,8 @@ function renderPlane() {
   const dl = (rows) => rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')
   const a = dl([
     ['Airline', info.airline || e.airline.name || '—'],
-    ['Model', info.model || p.type || '—'],
+    ['Aircraft type', e.type.known ? `${e.type.name} (${e.type.code})` : e.type.name],
+    ...(info.model ? [['Model', info.model]] : []),
     ['Tail number', p.reg || '—'],
     ['ICAO hex', p.hex.toUpperCase()],
   ])
@@ -664,12 +691,12 @@ function frame() {
   if (slowT > 1) { slowT = 0; updateCounts(); renderFlights(); if (selected) renderPlane() }
   render()
 }
-// Three passes so clouds never hide an aircraft: the map and clouds (aircraft included, so they cast
-// shadows), then every aircraft again on top of the clouds, then the selected one on top of everything.
+// Three passes so clouds never hide an aircraft: the map and clouds, then every aircraft (with its
+// drop shadow) on top of the clouds, then the selected one on top of everything.
 function render() {
   const bg = scene.background
   renderer.autoClear = true; renderer.shadowMap.autoUpdate = true
-  camera.layers.set(0); camera.layers.enable(L_AIR); camera.layers.enable(L_SEL)
+  camera.layers.set(0)
   renderer.render(scene, camera)
   renderer.autoClear = false; renderer.shadowMap.autoUpdate = false; scene.background = null
   for (const layer of [L_AIR, L_SEL]) {
@@ -682,5 +709,5 @@ function render() {
 applyCamera()
 loadAirport(codeFromHash())
 frame()
-window.__tiny = { planes, get feed() { return feed }, view, get world() { return world }, toScreen, groundOf }
+window.__tiny = { planes, get feed() { return feed }, view, get world() { return world }, toScreen, groundOf, renderer }
 function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])) }

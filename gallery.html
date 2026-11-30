@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tiny Runways · aircraft models</title>
+  <style>
+    html, body { margin: 0; background: #dfe6dc; font: 12px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #1f2933; }
+    header { padding: 16px 20px 4px; }
+    header h1 { margin: 0; font-size: 18px; }
+    header p { margin: 4px 0 0; color: #52606d; }
+    header a { color: inherit; }
+    #wrap { position: relative; }
+    canvas { display: block; }
+    .n { position: absolute; transform: translateX(-50%); text-align: center; white-space: nowrap; font-weight: 600; font-size: 11px; text-shadow: 0 0 3px #fff, 0 0 3px #fff; }
+    .n small { display: block; font-weight: 400; color: #52606d; }
+  </style>
+  <script type="importmap">
+    { "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    } }
+  </script>
+</head>
+<body>
+  <header>
+    <h1>Aircraft models</h1>
+    <p id="sub"></p>
+  </header>
+  <div id="wrap"><canvas id="c"></canvas></div>
+  <script type="module">
+    import * as THREE from 'three'
+    import { galleryTypes } from './js/types.js'
+    import { Fleet, outlineWidth } from './js/fleet.js'
+    import { buildModel } from './js/models.js'
+
+    // ?scale=true draws every model at its real size against the others; otherwise each fills its cell
+    const q = new URLSearchParams(location.search), trueScale = q.get('scale') === 'true'
+    const only = q.get('only')?.split(',')
+    const types = only ? galleryTypes().filter((t) => only.includes(t.code)) : galleryTypes()
+    const cols = +(q.get('cols') || 12), cellPx = +(q.get('cell') || 150)
+    const rows = Math.ceil(types.length / cols)
+    document.getElementById('sub').innerHTML = `${types.length} models chosen from the ADS-B type code. ` +
+      (trueScale ? 'All drawn at the same scale. <a href="?">Fit each model to its cell</a>' : 'Each fitted to its cell. <a href="?scale=true">Show true relative size</a>')
+    const W = cols * cellPx, H = rows * (cellPx + 6)
+    const canvas = document.getElementById('c')
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(W, H); renderer.outputColorSpace = THREE.SRGBColorSpace
+    const scene = new THREE.Scene(); scene.background = new THREE.Color('#dfe6dc')
+    scene.add(new THREE.HemisphereLight('#ffffff', '#9aa58f', 1.6))
+    const sun = new THREE.DirectionalLight('#ffffff', 1.6); sun.position.set(-40, 80, 30); scene.add(sun)
+    // the same 56 degree view as the map, looking north
+    const TILT = +(q.get('tilt') || 56) * Math.PI / 180, cell = 10 // scene units per cell
+    const cam = new THREE.OrthographicCamera(0, cols * cell, 0, -rows * cell * (cellPx + 6) / cellPx, -500, 500)
+    cam.position.set(0, Math.sin(TILT) * 100, Math.cos(TILT) * 100); cam.lookAt(0, 0, 0); cam.updateMatrixWorld()
+    const right = new THREE.Vector3(1, 0, 0), up = new THREE.Vector3(0, Math.cos(TILT), -Math.sin(TILT))
+    const fleet = new Fleet(scene, 0)
+    const biggest = Math.max(...types.map((t) => { const m = buildModel(t); return Math.max(m.len, m.span) }))
+    const wrap = document.getElementById('wrap')
+    const m4 = new THREE.Matrix4(), q4 = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI * +(q.get('turn') || 0.82), 0)), none = new THREE.Matrix4().makeScale(0, 0, 0)
+    const palette = ['#1f3d7a', '#c8102e', '#00a1de', '#1e7b4b', '#5c0632', '#ff6600', '#4d148c', '#13448f', '#bd8b13', '#304cb2']
+    fleet.begin()
+    types.forEach((t, i) => {
+      const m = buildModel(t), c = i % cols, r = Math.floor(i / cols)
+      const s = trueScale ? cell * 0.92 / biggest : cell * 0.72 / Math.max(m.len, m.span)
+      const centre = new THREE.Vector3().addScaledVector(right, (c + 0.5) * cell).addScaledVector(up, -(r + 0.42) * cell * (cellPx + 6) / cellPx)
+      m4.compose(centre, q4, new THREE.Vector3(s, s, s))
+      const col = new THREE.Color(palette[i % palette.length])
+      fleet.add(t, m4, none, col, col, 0)
+      const el = document.createElement('div'); el.className = 'n'
+      el.style.left = `${(c + 0.5) * cellPx}px`; el.style.top = `${r * (cellPx + 6) + cellPx - 26}px`
+      el.innerHTML = `${t.name}<small>${t.code || 'by category'} · ${(m.len * 10).toFixed(1)} m long, ${(m.span * 10).toFixed(1)} m ${t.spec.heli ? 'rotor' : 'span'}</small>`
+      wrap.appendChild(el)
+    })
+    fleet.end()
+    outlineWidth.value = 0.03
+    renderer.render(scene, cam)
+    document.body.dataset.ready = '1'
+  </script>
+</body>
+</html>
